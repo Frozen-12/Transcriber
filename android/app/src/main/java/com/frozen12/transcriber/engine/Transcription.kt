@@ -6,13 +6,13 @@ data class Segment(val start: Double, val end: Double, val text: String)
 /** Модели распознавания (как в настольной версии). */
 enum class TranscriberModel(val title: String, val subtitle: String) {
     GIGAAM("GigaAM-v4", "лучшая для русского языка · процессор · ~240 МБ"),
-    TINYASR("TinyASR", "лёгкая · процессор · ~45 МБ · ru / en / uk"),
-    WHISPER_TINY("Whisper tiny", "whisper.cpp · процессор · ~32 МБ · ~99 языков"),
-    WHISPER_BASE("Whisper base", "whisper.cpp · процессор · ~60 МБ · ~99 языков"),
-    WHISPER_SMALL("Whisper small", "whisper.cpp · процессор · ~190 МБ · ~99 языков"),
+    TINYASR("TinyASR", "лёгкая · процессор · ~45 МБ · ru/en/uk"),
+    WHISPER_TINY("Whisper tiny", "whisper.cpp · процессор · ~32 МБ · 99 языков"),
+    WHISPER_BASE("Whisper base", "whisper.cpp · процессор · ~60 МБ · 99 языков"),
+    WHISPER_SMALL("Whisper small", "whisper.cpp · процессор · ~190 МБ · 99 языков"),
     WHISPER_TURBO(
         "Whisper large-v3-turbo",
-        "whisper.cpp · процессор · ~574 МБ (Q5_0) · лучшее качество Whisper, медленнее реального времени",
+        "whisper.cpp · процессор · ~574 МБ · лучшее качество Whisper",
     );
 
     val isWhisper: Boolean

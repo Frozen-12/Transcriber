@@ -36,6 +36,13 @@ import kotlin.math.max
 
 enum class ItemStatus { PENDING, PROCESSING, DONE, ERROR, SKIPPED }
 
+/** Основные разделы приложения (нижняя навигация). */
+enum class MainTab(val title: String) {
+    RECORDER("Диктофон"),
+    FILES("Файлы"),
+    SETTINGS("Настройки"),
+}
+
 data class QueueItem(
     val id: Long,
     val uri: Uri,
@@ -72,7 +79,7 @@ data class UiState(
     val modelSize: Map<TranscriberModel, Long> = emptyMap(),
     val resultItemId: Long? = null,
     val resultShowAi: Boolean = false,
-    val showSettings: Boolean = false,
+    val tab: MainTab = MainTab.RECORDER,
     // запись с микрофона
     val recorder: RecorderController.State = RecorderController.State(),
     val liveTranscriptEnabled: Boolean = true,
@@ -212,8 +219,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         _state.update { it.copy(whisperPrompt = v) }
     }
 
-    fun setShowSettings(v: Boolean) {
-        _state.update { it.copy(showSettings = v) }
+    fun setTab(tab: MainTab) {
+        _state.update { it.copy(tab = tab) }
     }
 
     fun openResult(id: Long, showAi: Boolean = false) {
@@ -590,9 +597,14 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             }
             when {
                 added.isNotEmpty() -> {
-                    _state.update { it.copy(items = it.items + added) }
                     val extra = if (skipped > 0) " (пропущено: $skipped)" else ""
-                    _state.update { it.copy(status = "Добавлено файлов: ${added.size}$extra") }
+                    _state.update {
+                        it.copy(
+                            items = it.items + added,
+                            tab = MainTab.FILES,
+                            status = "Добавлено файлов: ${added.size}$extra",
+                        )
+                    }
                 }
                 skipped > 0 -> _state.update { it.copy(status = "Файлы не добавлены — неподдерживаемый формат") }
                 else -> _state.update { it.copy(status = "Файлы не выбраны") }

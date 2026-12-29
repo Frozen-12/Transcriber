@@ -84,7 +84,7 @@ class RecorderService : Service() {
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_stat_record)
             .setContentTitle(title)
-            .setContentText(formatClock(st.elapsedMs) + " · Транскрибатор")
+            .setContentText(formatClock(st.elapsedMs) + " · Умный диктофон")
             .setContentIntent(open)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
