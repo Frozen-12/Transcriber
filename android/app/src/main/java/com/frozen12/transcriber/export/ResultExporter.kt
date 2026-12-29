@@ -39,6 +39,34 @@ object ResultExporter {
         }
     }
 
+    /** Скопировать готовый файл (например, запись с микрофона) в «Загрузки/Transcriber». */
+    fun saveFileToDownloads(ctx: Context, name: String, mime: String, source: File): String? {
+        return try {
+            val values = ContentValues().apply {
+                put(MediaStore.Downloads.DISPLAY_NAME, name)
+                put(MediaStore.Downloads.MIME_TYPE, mime)
+                put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/" + FOLDER)
+                put(MediaStore.Downloads.IS_PENDING, 1)
+            }
+            val resolver = ctx.contentResolver
+            val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values) ?: return null
+            try {
+                resolver.openOutputStream(uri)?.use { out ->
+                    source.inputStream().use { input -> input.copyTo(out, 1 shl 16) }
+                }
+                val done = ContentValues().apply { put(MediaStore.Downloads.IS_PENDING, 0) }
+                resolver.update(uri, done, null, null)
+            } catch (e: Exception) {
+                runCatching { resolver.delete(uri, null, null) }
+                throw e
+            }
+            "Download/$FOLDER/$name"
+        } catch (e: Exception) {
+            android.util.Log.e("Transcriber", "save file to downloads failed", e)
+            null
+        }
+    }
+
     /** Отправить текст файлом через системное меню «Поделиться». */
     fun shareText(ctx: Context, name: String, mime: String, content: String) {
         try {

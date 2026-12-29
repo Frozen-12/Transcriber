@@ -14,10 +14,14 @@ import android.net.Uri
  */
 object AudioDecoder {
 
+    private fun openStream(ctx: Context, uri: Uri): java.io.InputStream? =
+        if (uri.scheme == "file" && uri.path != null) java.io.File(uri.path!!).inputStream()
+        else ctx.contentResolver.openInputStream(uri)
+
     fun decode(ctx: Context, uri: Uri): FloatArray {
         val head = ByteArray(12)
         var hn = 0
-        ctx.contentResolver.openInputStream(uri)?.use { ins ->
+        openStream(ctx, uri)?.use { ins ->
             while (hn < 12) {
                 val r = ins.read(head, hn, 12 - hn)
                 if (r < 0) break
@@ -25,7 +29,7 @@ object AudioDecoder {
             }
         } ?: throw RuntimeException("Не удалось открыть файл")
         if (hn >= 12 && WavParser.looksLikeWav(head)) {
-            val bytes = ctx.contentResolver.openInputStream(uri)!!.use { it.readBytes() }
+            val bytes = openStream(ctx, uri)!!.use { it.readBytes() }
             val (mono, rate) = WavParser.parse(bytes)
             return PcmUtils.resampleTo16k(mono, rate)
         }
@@ -36,12 +40,19 @@ object AudioDecoder {
         val extractor = MediaExtractor()
         try {
             var opened = false
-            try {
-                ctx.contentResolver.openFileDescriptor(uri, "r")?.use { pfd ->
-                    extractor.setDataSource(pfd.fileDescriptor)
-                    opened = true
+            val filePath: String? = if (uri.scheme == "file") uri.path else null
+            if (filePath != null) {
+                extractor.setDataSource(filePath)
+                opened = true
+            }
+            if (!opened) {
+                try {
+                    ctx.contentResolver.openFileDescriptor(uri, "r")?.use { pfd ->
+                        extractor.setDataSource(pfd.fileDescriptor)
+                        opened = true
+                    }
+                } catch (_: Exception) {
                 }
-            } catch (_: Exception) {
             }
             if (!opened) extractor.setDataSource(ctx, uri, null)
 

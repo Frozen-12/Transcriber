@@ -29,6 +29,12 @@ interface TinyAsrC : Library {
     fun tinyasr_file_lang(f: Pointer): Pointer?
     fun tinyasr_file_free(f: Pointer)
 
+    fun tinyasr_session_new(m: Pointer, langs: String, startLang: String?, clock: Pointer?, beam: Int, lowCpu: Int): Pointer?
+    fun tinyasr_session_push(s: Pointer, pcm: FloatArray, n: SizeT): Pointer?
+    fun tinyasr_session_finish(s: Pointer): Pointer?
+    fun tinyasr_session_lang(s: Pointer): Pointer?
+    fun tinyasr_session_free(s: Pointer)
+
     fun tinylid_load(model: ByteArray, len: SizeT): Pointer?
     fun tinylid_free(m: Pointer)
     fun tinylid_set_vad(m: Pointer, vad: ByteArray, len: SizeT): Int
@@ -149,6 +155,14 @@ class TinyAsrEngine(
         return segs
     }
 
+    /** Открыть потоковую сессию для живой расшифровки (текст обновляется по мере речи). */
+    fun openSession(langs: String, beam: Int = 4, lowCpu: Boolean = true): TinyAsrSession {
+        val m = models ?: throw IllegalStateException("модель TinyASR не загружена")
+        val p = lib.tinyasr_session_new(m, langs, null, null, beam, if (lowCpu) 1 else 0)
+            ?: throw RuntimeException("TinyASR не смог начать сессию (языки: $langs)")
+        return TinyAsrSession(lib, p)
+    }
+
     /** Язык речи для режима «Авто» (tinylid по первым 60 с). По умолчанию — ru. */
     fun detectLanguage(pcm: FloatArray, avail: List<String> = availableLangs()): String {
         val cands = CANDIDATE_LANGS.filter { it in avail }
@@ -217,5 +231,116 @@ class TinyAsrEngine(
             }
             return Runtime.getRuntime().availableProcessors().coerceIn(1, 4)
         }
+    }
+}
+
+/**
+ * Потоковая сессия TinyASR для живой расшифровки во время записи.
+ * push() скармливает очередной кусок PCM (16 кГц моно float) и возвращает актуальный текст:
+ * зафиксированные фразы + промежуточный «хвост» текущей фразы.
+ */
+class TinyAsrSession internal constructor(
+    private val lib: TinyAsrC,
+    private val ptr: Pointer,
+) : AutoCloseable {
+
+    private var committed = ""
+    private var partial = ""
+    private var closed = false
+
+    /** Полный видимый текст: зафиксированное + промежуточное. */
+    var text: String = ""
+        private set
+
+    /** Язык сессии/распознавания (код модели: ru/en/uk). */
+    var currentLang: String? = null
+        private set
+
+    fun push(pcm: FloatArray): String {
+        if (closed || pcm.isEmpty()) return text
+        val p = lib.tinyasr_session_push(ptr, pcm, SizeT(pcm.size.toLong()))
+        if (p != null) applyEvents(p.getString(0, "UTF-8"))
+        return text
+    }
+
+    /** Завершить сессию: вернуть финальный текст. */
+    fun finish(): String {
+        if (closed) return text
+        val p = lib.tinyasr_session_finish(ptr)
+        if (p != null) applyEvents(p.getString(0, "UTF-8"))
+        partial = ""
+        refresh()
+        return text
+    }
+
+    override fun close() {
+        if (closed) return
+        closed = true
+        runCatching { lib.tinyasr_session_free(ptr) }
+    }
+
+    private fun applyEvents(json: String) {
+        try {
+            val arr = JSONArray(json)
+            for (i in 0 until arr.length()) {
+                val ev = arr.optJSONObject(i) ?: continue
+                when (ev.optString("type")) {
+                    "commit" -> {
+                        val w = wordsToString(ev.optJSONArray("words"))
+                        if (w.isNotEmpty()) {
+                            committed = when {
+                                committed.isEmpty() -> w
+                                committed.endsWith("\n") || w.startsWith("\n") -> committed + w
+                                else -> "$committed $w"
+                            }
+                        }
+                    }
+                    "replace" -> committed = wordsToString(ev.optJSONArray("words"))
+                    "partial" -> {
+                        val sb = StringBuilder()
+                        val a = wordsToString(ev.optJSONArray("open"))
+                        val b = wordsToString(ev.optJSONArray("tail"))
+                        if (a.isNotEmpty()) sb.append(a)
+                        if (b.isNotEmpty()) {
+                            if (sb.isNotEmpty() && !sb.endsWith("\n")) sb.append(' ')
+                            sb.append(b)
+                        }
+                        partial = sb.toString()
+                    }
+                    "language" -> ev.optString("lang").takeIf { it.isNotEmpty() }?.let { currentLang = it }
+                }
+            }
+        } catch (_: Exception) {
+        }
+        runCatching {
+            lib.tinyasr_session_lang(ptr)?.let { currentLang = it.getString(0, "UTF-8") }
+        }
+        refresh()
+    }
+
+    private fun refresh() {
+        text = when {
+            committed.isEmpty() -> partial
+            partial.isEmpty() -> committed
+            committed.endsWith("\n") -> committed + partial
+            else -> "$committed $partial"
+        }
+    }
+
+    private fun wordsToString(arr: JSONArray?): String {
+        if (arr == null) return ""
+        val sb = StringBuilder()
+        for (i in 0 until arr.length()) {
+            val w = arr.optJSONObject(i) ?: continue
+            val raw = w.optString("text", "")
+            val t = raw.replace("\n", " ").trim()
+            if (t.isEmpty()) {
+                if (raw.contains("\n") && sb.isNotEmpty() && !sb.endsWith("\n")) sb.append('\n')
+                continue
+            }
+            if (sb.isNotEmpty() && !sb.endsWith("\n")) sb.append(' ')
+            sb.append(t)
+        }
+        return sb.toString()
     }
 }

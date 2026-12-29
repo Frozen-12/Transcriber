@@ -9,6 +9,10 @@ import android.provider.OpenableColumns
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.frozen12.transcriber.audio.AudioDecoder
+import com.frozen12.transcriber.engine.AiConfig
+import com.frozen12.transcriber.engine.AiSummary
+import com.frozen12.transcriber.engine.DeviceRecording
+import com.frozen12.transcriber.engine.DeviceRecordings
 import com.frozen12.transcriber.engine.Formats
 import com.frozen12.transcriber.engine.GigaAmEngine
 import com.frozen12.transcriber.engine.ModelStore
@@ -16,6 +20,7 @@ import com.frozen12.transcriber.engine.Segment
 import com.frozen12.transcriber.engine.TinyAsrEngine
 import com.frozen12.transcriber.engine.TranscriberModel
 import com.frozen12.transcriber.export.ResultExporter
+import com.frozen12.transcriber.recorder.RecorderController
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -43,6 +48,10 @@ data class QueueItem(
     val srtFile: String? = null,
     val resultText: String? = null,
     val srtText: String? = null,
+    val aiFile: String? = null,
+    val aiText: String? = null,
+    val aiError: String? = null,
+    val isRecording: Boolean = false,
 )
 
 data class UiState(
@@ -59,7 +68,31 @@ data class UiState(
     val modelReady: Map<TranscriberModel, Boolean> = emptyMap(),
     val modelSize: Map<TranscriberModel, Long> = emptyMap(),
     val resultItemId: Long? = null,
+    val resultShowAi: Boolean = false,
     val showSettings: Boolean = false,
+    // запись с микрофона
+    val recorder: RecorderController.State = RecorderController.State(),
+    val liveTranscriptEnabled: Boolean = true,
+    val autoProcessRecording: Boolean = true,
+    // ИИ-саммари
+    val aiEnabled: Boolean = false,
+    val aiProvider: String = "go", // go | kimi | server
+    val aiGoKey: String = "",
+    val aiGoModel: String = "qwen3.8-flash",
+    val aiGoEffort: String = "",
+    val aiKimiKey: String = "",
+    val aiKimiRegion: String = "global",
+    val aiKimiModel: String = "k3-256k",
+    val aiServerUrl: String = "",
+    val aiServerKey: String = "",
+    val aiServerModel: String = "",
+    val aiPrompt: String = AiSummary.DEFAULT_AI_PROMPT,
+    // импорт из диктофона
+    val importOpen: Boolean = false,
+    val importLoading: Boolean = false,
+    val importError: String? = null,
+    val importItems: List<DeviceRecording> = emptyList(),
+    val importSelected: Set<Long> = emptySet(),
 )
 
 class AppViewModel(app: Application) : AndroidViewModel(app) {
@@ -77,16 +110,36 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     init {
         val model = runCatching { TranscriberModel.valueOf(prefs.getString("model", "GIGAAM")!!) }
             .getOrDefault(TranscriberModel.GIGAAM)
-        val lang = prefs.getString("language", "ru") ?: "ru"
         _state.update {
             it.copy(
                 model = model,
-                language = lang,
+                language = prefs.getString("language", "ru") ?: "ru",
                 srt = prefs.getBoolean("srt", false),
                 structured = prefs.getBoolean("structured", true),
+                liveTranscriptEnabled = prefs.getBoolean("live_transcript", true),
+                autoProcessRecording = prefs.getBoolean("auto_process_recording", true),
+                aiEnabled = prefs.getBoolean("ai_enabled", false),
+                aiProvider = prefs.getString("ai_provider", "go") ?: "go",
+                aiGoKey = prefs.getString("ai_go_key", "") ?: "",
+                aiGoModel = prefs.getString("ai_go_model", "qwen3.8-flash") ?: "qwen3.8-flash",
+                aiGoEffort = prefs.getString("ai_go_effort", "") ?: "",
+                aiKimiKey = prefs.getString("ai_kimi_key", "") ?: "",
+                aiKimiRegion = prefs.getString("ai_kimi_region", "global") ?: "global",
+                aiKimiModel = prefs.getString("ai_kimi_model", "k3-256k") ?: "k3-256k",
+                aiServerUrl = prefs.getString("ai_server_url", "") ?: "",
+                aiServerKey = prefs.getString("ai_server_key", "") ?: "",
+                aiServerModel = prefs.getString("ai_server_model", "") ?: "",
+                aiPrompt = prefs.getString("ai_prompt", AiSummary.DEFAULT_AI_PROMPT) ?: AiSummary.DEFAULT_AI_PROMPT,
+                recorder = RecorderController.state.value,
             )
         }
         refreshModels()
+        viewModelScope.launch {
+            RecorderController.state.collect { st -> _state.update { it.copy(recorder = st) } }
+        }
+        viewModelScope.launch {
+            RecorderController.finished.collect { fin -> onRecordingFinished(fin) }
+        }
     }
 
     private fun refreshModels() {
@@ -104,6 +157,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    fun setStatus(text: String) {
+        _state.update { it.copy(status = text) }
+    }
+
     // ---------- настройки ----------
 
     fun setModel(m: TranscriberModel) {
@@ -114,7 +171,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun setLanguage(v: String) {
-        if (_state.value.busy) return
+        if (_state.value.busy || _state.value.recorder.active) return
         prefs.edit().putString("language", v).apply()
         _state.update { it.copy(language = v) }
     }
@@ -133,13 +190,95 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         _state.update { it.copy(showSettings = v) }
     }
 
-    fun openResult(id: Long) {
-        _state.update { it.copy(resultItemId = id) }
+    fun openResult(id: Long, showAi: Boolean = false) {
+        _state.update { it.copy(resultItemId = id, resultShowAi = showAi) }
     }
 
     fun closeResult() {
-        _state.update { it.copy(resultItemId = null) }
+        _state.update { it.copy(resultItemId = null, resultShowAi = false) }
     }
+
+    fun setLiveTranscriptEnabled(v: Boolean) {
+        prefs.edit().putBoolean("live_transcript", v).apply()
+        _state.update { it.copy(liveTranscriptEnabled = v) }
+    }
+
+    fun setAutoProcessRecording(v: Boolean) {
+        prefs.edit().putBoolean("auto_process_recording", v).apply()
+        _state.update { it.copy(autoProcessRecording = v) }
+    }
+
+    // ---------- настройки ИИ-саммари ----------
+
+    private fun setStr(key: String, value: String) = prefs.edit().putString(key, value).apply()
+
+    fun setAiEnabled(v: Boolean) {
+        prefs.edit().putBoolean("ai_enabled", v).apply()
+        _state.update { it.copy(aiEnabled = v) }
+    }
+
+    fun setAiProvider(v: String) {
+        setStr("ai_provider", v)
+        _state.update { it.copy(aiProvider = v) }
+    }
+
+    fun setAiGoKey(v: String) {
+        setStr("ai_go_key", v)
+        _state.update { it.copy(aiGoKey = v) }
+    }
+
+    fun setAiGoModel(v: String) {
+        setStr("ai_go_model", v)
+        _state.update { it.copy(aiGoModel = v) }
+    }
+
+    fun setAiGoEffort(v: String) {
+        setStr("ai_go_effort", v)
+        _state.update { it.copy(aiGoEffort = v) }
+    }
+
+    fun setAiKimiKey(v: String) {
+        setStr("ai_kimi_key", v)
+        _state.update { it.copy(aiKimiKey = v) }
+    }
+
+    fun setAiKimiRegion(v: String) {
+        setStr("ai_kimi_region", v)
+        _state.update { it.copy(aiKimiRegion = v) }
+    }
+
+    fun setAiKimiModel(v: String) {
+        setStr("ai_kimi_model", v)
+        _state.update { it.copy(aiKimiModel = v) }
+    }
+
+    fun setAiServerUrl(v: String) {
+        setStr("ai_server_url", v)
+        _state.update { it.copy(aiServerUrl = v) }
+    }
+
+    fun setAiServerKey(v: String) {
+        setStr("ai_server_key", v)
+        _state.update { it.copy(aiServerKey = v) }
+    }
+
+    fun setAiServerModel(v: String) {
+        setStr("ai_server_model", v)
+        _state.update { it.copy(aiServerModel = v) }
+    }
+
+    fun setAiPrompt(v: String) {
+        setStr("ai_prompt", v)
+        _state.update { it.copy(aiPrompt = v) }
+    }
+
+    private fun aiConfig(s: UiState): AiConfig = AiConfig(
+        enabled = s.aiEnabled, provider = s.aiProvider,
+        goKey = s.aiGoKey, goModel = s.aiGoModel, goEffort = s.aiGoEffort,
+        kimiKey = s.aiKimiKey, kimiRegion = s.aiKimiRegion, kimiModel = s.aiKimiModel,
+        serverUrl = s.aiServerUrl, serverKey = s.aiServerKey, serverModel = s.aiServerModel,
+        prompt = s.aiPrompt,
+    )
 
     // ---------- оценка времени ----------
 
@@ -171,6 +310,63 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val old = prefs.getFloat(speedKey(m), 0f)
         val merged = if (old > 0f) (old + fNew) / 2.0 else fNew
         prefs.edit().putFloat(speedKey(m), merged.toFloat()).apply()
+    }
+
+    // ---------- запись с микрофона ----------
+
+    fun startRecording() {
+        val st = _state.value
+        if (st.busy || st.downloading || st.recorder.active || st.recorder.starting) return
+        _state.update { it.copy(status = "Подготовка записи…") }
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                RecorderController.start(
+                    live = _state.value.liveTranscriptEnabled,
+                    language = _state.value.language,
+                    status = { s -> _state.update { it.copy(status = s) } },
+                    progress = { p -> _state.update { it.copy(downloadProgress = p) } },
+                )
+                _state.update { it.copy(downloadProgress = null, status = "Идёт запись…") }
+            } catch (e: Exception) {
+                _state.update {
+                    it.copy(
+                        downloadProgress = null,
+                        status = "Не удалось начать запись: " + (e.message ?: "ошибка").take(140),
+                    )
+                }
+            }
+        }
+    }
+
+    fun pauseRecording() = RecorderController.setPaused(true)
+
+    fun resumeRecording() = RecorderController.setPaused(false)
+
+    fun stopRecording() {
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching { RecorderController.stop() }
+                .onFailure { e -> _state.update { it.copy(status = "Ошибка остановки записи: ${e.message}") } }
+        }
+    }
+
+    private fun onRecordingFinished(fin: RecorderController.Finished) {
+        val st = _state.value
+        val item = QueueItem(
+            id = nextId.getAndIncrement(),
+            uri = Uri.fromFile(fin.file),
+            name = fin.name,
+            durationSec = fin.durationSec,
+            estSec = estimate(st.model, fin.durationSec),
+            isRecording = true,
+        )
+        val saved = when {
+            fin.savedTo != null -> "Запись сохранена: ${fin.savedTo}"
+            else -> "Запись готова: ${fin.name} (не удалось скопировать в «Загрузки»)"
+        }
+        _state.update { it.copy(items = it.items + item, status = saved) }
+        if (_state.value.autoProcessRecording && !_state.value.busy && !_state.value.downloading) {
+            startProcessing()
+        }
     }
 
     // ---------- добавление файлов ----------
@@ -255,7 +451,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private fun probeDuration(ctx: Context, uri: Uri): Double? {
         val mmr = MediaMetadataRetriever()
         return try {
-            mmr.setDataSource(ctx, uri)
+            if (uri.scheme == "file" && uri.path != null) mmr.setDataSource(uri.path)
+            else mmr.setDataSource(ctx, uri)
             val ms = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull()
             if (ms != null && ms > 0) ms / 1000.0 else null
         } catch (_: Exception) {
@@ -263,6 +460,52 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         } finally {
             runCatching { mmr.release() }
         }
+    }
+
+    // ---------- импорт записей из диктофона ----------
+
+    fun openImport() {
+        _state.update {
+            it.copy(
+                importOpen = true, importLoading = true, importError = null,
+                importItems = emptyList(), importSelected = emptySet(),
+            )
+        }
+        refreshImport()
+    }
+
+    fun refreshImport() {
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val list = DeviceRecordings.list(getApplication())
+                _state.update { it.copy(importItems = list, importLoading = false, importError = null) }
+            } catch (e: Exception) {
+                _state.update {
+                    it.copy(
+                        importItems = emptyList(), importLoading = false,
+                        importError = "Нет доступа к записям: " + (e.message ?: "разрешение не выдано"),
+                    )
+                }
+            }
+        }
+    }
+
+    fun closeImport() {
+        _state.update { it.copy(importOpen = false) }
+    }
+
+    fun toggleImport(id: Long) {
+        _state.update { st ->
+            st.copy(importSelected = if (id in st.importSelected) st.importSelected - id else st.importSelected + id)
+        }
+    }
+
+    fun addSelectedImports() {
+        val st = _state.value
+        val uris = st.importItems.filter { it.id in st.importSelected }.map { it.uri }
+        if (uris.isEmpty()) return
+        _state.update { it.copy(importOpen = false, importSelected = emptySet()) }
+        addFiles(uris)
     }
 
     // ---------- очередь ----------
@@ -362,8 +605,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun deleteModel(model: TranscriberModel) {
-        if (_state.value.busy || _state.value.downloading) return
-        // выгрузить движок, если он в памяти
+        if (_state.value.busy || _state.value.downloading || _state.value.recorder.active) return
         if (model == TranscriberModel.GIGAAM) {
             giga?.close(); giga = null
             store.deleteGigaam()
@@ -381,6 +623,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val st = _state.value
         if (st.busy || st.downloading) {
             _state.update { it.copy(status = "Обработка уже идёт — дождитесь завершения") }
+            return
+        }
+        if (st.recorder.active || st.recorder.starting) {
+            _state.update { it.copy(status = "Сначала остановите запись") }
             return
         }
         val pending = st.items.filter { it.status == ItemStatus.PENDING }
@@ -438,10 +684,29 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     val srtPath = srtText?.let {
                         ResultExporter.saveToDownloads(ctx, base + ".srt", "application/x-subrip", it)
                     }
+                    // ИИ-саммари (как в настольной версии)
+                    var aiText: String? = null
+                    var aiFile: String? = null
+                    var aiErr: String? = null
+                    val cfg = aiConfig(_state.value)
+                    if (cfg.enabled && plain.isNotEmpty()) {
+                        _state.update { it.copy(status = "Саммари (${cfg.label}): ${item.name}") }
+                        try {
+                            val out = AiSummary.summarize(cfg, plain)
+                            aiFile = ResultExporter.saveToDownloads(ctx, base + ".ai.txt", "text/plain", out)
+                            aiText = out
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            aiErr = (e.message ?: "ошибка ИИ").take(240)
+                            _state.update { it.copy(status = "ИИ: $aiErr") }
+                        }
+                    }
                     updateItem(id) {
                         it.copy(
                             status = ItemStatus.DONE, progress = 1f, realSec = realSec,
                             txtFile = txtPath, srtFile = srtPath, resultText = txt, srtText = srtText,
+                            aiText = aiText, aiFile = aiFile, aiError = aiErr,
                         )
                     }
                     calibrate(modelAtStart, dur, realSec)
