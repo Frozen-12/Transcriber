@@ -1620,9 +1620,10 @@ def run_gui():
         # --- нейросеть для постобработки ---
         ttk.Label(frame, text="Обработка результата нейросетью",
                   style="Section.TLabel").pack(anchor="w")
-        ttk.Checkbutton(frame, text="после распознавания отправлять текст нейросети",
-                        variable=v_ai_on, style="Card.TCheckbutton",
-                        command=save_cfg).pack(anchor="w", pady=(S["xs"], S["s"]))
+        ttk.Label(frame, style="CardMuted.TLabel", justify="left", wraplength=640,
+                  text="ИИ-саммари включается в главном окне: «Формат вывода» → «саммари (конспект) нейросетью» "
+                       "рядом с субтитрами и таймкодами. Там же выбирается шаблон промпта.").pack(
+            anchor="w", pady=(S["xs"], S["s"]))
 
         row = ttk.Frame(frame, style="Inner.TFrame")
         row.pack(fill="x")
@@ -2102,13 +2103,25 @@ def run_gui():
     cb_dev.grid(row=1, column=1, sticky="w", padx=(S["m"], 0), pady=(S["xs"], 0))
     cb_lang = ttk.Combobox(card1, textvariable=v_lang, values=list(LANG_MAP), width=11, state="readonly")
     cb_lang.grid(row=1, column=2, sticky="w", padx=(S["m"], 0), pady=(S["xs"], 0))
-    ttk.Separator(card1, orient="vertical").grid(row=0, column=3, rowspan=6, sticky="ns", padx=(S["l"], S["xl"]))
+    ttk.Separator(card1, orient="vertical").grid(row=0, column=3, rowspan=7, sticky="ns", padx=(S["l"], S["xl"]))
     ttk.Checkbutton(card1, text="субтитры .srt", variable=v_srt,
                     style="Card.TCheckbutton", command=save_cfg).grid(row=1, column=4, sticky="w", pady=(S["xs"], 0))
     ttk.Checkbutton(card1, text=".txt с таймкодами (структурированный)", variable=v_struct,
                     style="Card.TCheckbutton", command=save_cfg).grid(row=2, column=4, sticky="w", pady=(S["xs"], 0))
     ttk.Checkbutton(card1, text="разделять по участникам (диаризация)", variable=v_diar,
                     style="Card.TCheckbutton", command=save_cfg).grid(row=3, column=4, sticky="w", pady=(S["xs"], 0))
+
+    def on_main_ai_toggle():
+        """Включение ИИ-саммари прямо в блоке «Формат вывода» главного окна."""
+        save_cfg()
+        if v_ai_on.get():
+            status("ИИ-саммари включено · шаблон: " + v_prompt_tpl.get() + " (текст — в «Настройках»)")
+        else:
+            status("ИИ-саммари выключено")
+
+    ttk.Checkbutton(card1, text="саммари (конспект) нейросетью", variable=v_ai_on,
+                    style="Card.TCheckbutton", command=on_main_ai_toggle).grid(
+        row=4, column=4, sticky="w", pady=(S["xs"], 0))
 
     def on_main_tpl(*_):
         """Смена шаблона промпта прямо в главном окне (без захода в настройки)."""
@@ -2130,11 +2143,11 @@ def run_gui():
         save_cfg()
 
     ttk.Label(card1, text="ШАБЛОН ПРОМПТА (ИИ)", style="CardKicker.TLabel").grid(
-        row=4, column=4, sticky="w", padx=(S["xl"], 0), pady=(S["m"], 0))
+        row=5, column=4, sticky="w", pady=(S["m"], 0))
     cb_tpl_main = ttk.Combobox(
         card1, textvariable=v_prompt_tpl, state="readonly", width=30,
         values=[t[1] for t in AI_PROMPT_TEMPLATES] + [AI_PROMPT_CUSTOM_LABEL])
-    cb_tpl_main.grid(row=5, column=4, sticky="w", padx=(S["xl"], 0), pady=(S["xs"], 0))
+    cb_tpl_main.grid(row=6, column=4, sticky="w", pady=(S["xs"], 0))
     cb_tpl_main.bind("<<ComboboxSelected>>", on_main_tpl)
     cb_tpl_main.bind("<MouseWheel>", lambda e: "break")  # колесо не должно случайно менять шаблон
 
