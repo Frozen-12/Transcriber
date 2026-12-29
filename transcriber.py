@@ -1,10 +1,33 @@
-# Транскрибатор – быстрый перевод аудио/видео в текст (faster-whisper, Tiny ASR).
+# Транскрибатор – быстрый перевод аудио/видео в текст (faster-whisper, GigaAM-v4, TinyASR).
 # Выбор модели, файлы вручную или слежение за папкой, оценка времени,
 # перенос исходника и результатов в папку проекта, трей, автозапуск.
 
 import os, sys, json, time, threading, queue, shutil, ctypes, subprocess, traceback, uuid, hashlib
 import urllib.request, urllib.error
 from pathlib import Path
+
+# В оконной сборке PyInstaller sys.stdout/sys.stderr = None, а tqdm (загрузка моделей
+# huggingface_hub) вызывает file.write и падает. Подменяем на пустой поток.
+if sys.stdout is None or sys.stderr is None:
+    class _NullStream:
+        encoding = "utf-8"
+
+        def write(self, s):
+            return len(s)
+
+        def flush(self):
+            pass
+
+        def isatty(self):
+            return False
+
+        def fileno(self):
+            raise OSError("no console")
+
+    if sys.stdout is None:
+        sys.stdout = _NullStream()
+    if sys.stderr is None:
+        sys.stderr = _NullStream()
 
 IS_WIN = sys.platform.startswith("win")
 IS_MAC = sys.platform == "darwin"
@@ -97,11 +120,20 @@ MEDIA_EXT = {
     ".3gp", ".3g2", ".vob", ".ogv", ".rm", ".rmvb", ".divx", ".dv", ".mxf",
 }
 
-MODEL_LIST = ["large-v3-turbo", "large-v3", "distil-large-v3", "medium", "small", "base", "tiny", "TinyASR"]
-TINYASR_NAME = "TinyASR"  # лёгкая модель TinyASR (процессор, ~40 МБ; языки en/ru/uk)
+MODEL_LIST = ["large-v3-turbo", "large-v3", "distil-large-v3", "medium", "small", "base", "tiny",
+              "GigaAM-v4", "TinyASR"]
+TINYASR_NAME = "TinyASR"   # лёгкая модель TinyASR (процессор, ~45 МБ; языки en/ru/uk)
+GIGAAM_NAME = "GigaAM-v4"  # GigaAM-v4 (процессор, ~240 МБ; лучшая для русского языка)
 
 def is_tinyasr(model_name) -> bool:
     return model_name == TINYASR_NAME
+
+def is_gigaam(model_name) -> bool:
+    return model_name == GIGAAM_NAME
+
+def is_cpu_model(model_name) -> bool:
+    """Модели, которые всегда работают на процессоре (TinyASR, GigaAM)."""
+    return model_name in (TINYASR_NAME, GIGAAM_NAME)
 
 # примерная скорость распознавания, «во сколько раз быстрее длительности записи»
 # (после первого файла уточняется реальным замером на этом компьютере)
@@ -112,7 +144,7 @@ SPEED = {
     ("large-v3-turbo", "cpu"): 2.5, ("large-v3", "cpu"): 1.5,
     ("distil-large-v3", "cpu"): 3.0, ("medium", "cpu"): 5.0,
     ("small", "cpu"): 9.0, ("base", "cpu"): 15.0, ("tiny", "cpu"): 25.0,
-    ("TinyASR", "cpu"): 50.0,
+    ("TinyASR", "cpu"): 50.0, ("GigaAM-v4", "cpu"): 20.0,
 }
 OVERHEAD_S = 4.0  # накладные расходы на файл (открытие, VAD и т.п.)
 
@@ -771,32 +803,51 @@ class Engine:
         self.model = None
         self.key = None
         self.tiny = None   # TinyASR (если выбрана модель TinyASR)
+        self.giga = None   # GigaAM-v4 (если выбрана модель GigaAM-v4)
 
-    def ensure(self, model_name: str, device: str, status=print):
-        if is_tinyasr(model_name):
-            key = (model_name, "cpu")  # TinyASR работает только на процессоре
-            if self.tiny is not None and self.key == key:
-                return "cpu"
-            status("Загрузка TinyASR (процессор)… при первом запуске модель скачивается "
-                   "из интернета (~45 МБ)")
-            self.model = None   # освободить Whisper, если был загружен
-            if self.tiny is not None:
-                self.tiny.close()
-                self.tiny = None
-            from tinyasr_engine import TinyASR, tinyasr_model_dir
-            te = TinyASR(tinyasr_model_dir(BASE))
-            try:
-                te.ensure(status=status)
-            except Exception:
-                te.close()
-                raise
-            self.tiny = te
-            self.key = key
-            status("Модель готова")
-            return "cpu"
+    def _release_extra(self):
+        """Освободить CPU-движки TinyASR/GigaAM (при переходе на другую модель)."""
         if self.tiny is not None:
             self.tiny.close()
             self.tiny = None
+        if self.giga is not None:
+            self.giga.close()
+            self.giga = None
+
+    def ensure(self, model_name: str, device: str, status=print):
+        if is_gigaam(model_name) or is_tinyasr(model_name):
+            key = (model_name, "cpu")  # TinyASR и GigaAM работают только на процессоре
+            cur = self.giga if is_gigaam(model_name) else self.tiny
+            if cur is not None and self.key == key:
+                return "cpu"
+            self.model = None  # освободить Whisper, если был загружен
+            self._release_extra()
+            if is_gigaam(model_name):
+                status("Загрузка GigaAM-v4 (процессор)… при первом запуске модель скачивается "
+                       "из интернета (~240 МБ)")
+                from gigaam_engine import GigaAM
+                eng = GigaAM()
+                try:
+                    eng.ensure(status=status)
+                except Exception:
+                    eng.close()
+                    raise
+                self.giga = eng
+            else:
+                status("Загрузка TinyASR (процессор)… при первом запуске модель скачивается "
+                       "из интернета (~45 МБ)")
+                from tinyasr_engine import TinyASR, tinyasr_model_dir
+                eng = TinyASR(tinyasr_model_dir(BASE))
+                try:
+                    eng.ensure(status=status)
+                except Exception:
+                    eng.close()
+                    raise
+                self.tiny = eng
+            self.key = key
+            status("Модель готова")
+            return "cpu"
+        self._release_extra()
         dev = device
         if dev == "auto":
             dev = "cuda" if cuda_available() else "cpu"
@@ -825,6 +876,8 @@ class Engine:
     def transcribe(self, path: Path, language, progress=None, prompt=None):
         if self.tiny is not None:
             return self.tiny.transcribe(path, language, progress=progress)
+        if self.giga is not None:
+            return self.giga.transcribe(path, language, progress=progress)
         segs, info = self.model.transcribe(
             str(path), language=language, beam_size=5, vad_filter=True,
             initial_prompt=prompt or None, condition_on_previous_text=False)
@@ -844,14 +897,17 @@ def selftest():
     i = sys.argv.index("--selftest")
     wav = Path(sys.argv[i + 1])
     model = sys.argv[i + 2] if len(sys.argv) > i + 2 else "large-v3-turbo"
-    eng = Engine()
-    dev = eng.ensure(model, "auto")
-    t0 = time.time()
-    segs = eng.transcribe(wav, "ru")
-    dt = time.time() - t0
-    dur = probe_duration(wav)
-    text = " ".join(s[2] for s in segs)
-    res = (f"OK model={model} device={dev} duration={dur:.1f}s transcribe={dt:.1f}s\n{text}\n")
+    try:
+        eng = Engine()
+        dev = eng.ensure(model, "auto")
+        t0 = time.time()
+        segs = eng.transcribe(wav, "ru")
+        dt = time.time() - t0
+        dur = probe_duration(wav)
+        text = " ".join(s[2] for s in segs)
+        res = (f"OK model={model} device={dev} duration={dur:.1f}s transcribe={dt:.1f}s\n{text}\n")
+    except Exception:
+        res = "ERROR model=%s\n%s\n" % (model, traceback.format_exc())
     (BASE / "selftest_result.txt").write_text(res, encoding="utf-8")
     print(res)
 
@@ -1157,8 +1213,8 @@ def run_gui():
             pass
 
     def resolved_dev():
-        if is_tinyasr(v_model.get()):
-            return "cpu"  # TinyASR работает на процессоре
+        if is_cpu_model(v_model.get()):
+            return "cpu"  # TinyASR и GigaAM работают на процессоре
         d = DEV_MAP[v_dev.get()]
         if d == "auto":
             d = "cuda" if cuda_available() else "cpu"
@@ -1169,7 +1225,7 @@ def run_gui():
             return None
         key = f"{model}|{dev}"
         f = state["measured"].get(key) or SPEED.get((model, dev), 10.0)
-        overhead = 1.0 if is_tinyasr(model) else OVERHEAD_S
+        overhead = 1.0 if is_cpu_model(model) else OVERHEAD_S
         return dur / f + overhead
 
     def on_autostart_toggle():
@@ -2240,8 +2296,8 @@ def run_gui():
                     # уточняем калибровку скорости
                     if dur and dt > 0:
                         key = f"{opts['model']}|{dev}"
-                        # у TinyASR почти нет накладных расходов на файл (модель уже в памяти)
-                        overhead = 0.5 if is_tinyasr(opts["model"]) else OVERHEAD_S
+                        # у TinyASR/GigaAM почти нет накладных расходов на файл (модель уже в памяти)
+                        overhead = 0.5 if is_cpu_model(opts["model"]) else OVERHEAD_S
                         f_new = dur / max(dt - overhead, 0.5)
                         old = state["measured"].get(key)
                         state["measured"][key] = round(f_new if old is None else (old + f_new) / 2, 2)

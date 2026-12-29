@@ -126,22 +126,8 @@ def ensure_model_files(model_dir, status=print):
 
 def decode_audio_16k(path):
     """Декодировать звук файла в моно float32 16 кГц (PyAV, без внешнего ffmpeg)."""
-    import av
-    import numpy as np
-    chunks = []
-    with av.open(str(path)) as container:
-        if not container.streams.audio:
-            raise RuntimeError("В файле нет звуковой дорожки")
-        stream = container.streams.audio[0]
-        resampler = av.AudioResampler(format="flt", layout="mono", rate=16000)
-        for frame in container.decode(stream):
-            for rf in resampler.resample(frame):
-                chunks.append(rf.to_ndarray().reshape(-1))
-        for rf in resampler.resample(None):
-            chunks.append(rf.to_ndarray().reshape(-1))
-    if not chunks:
-        return np.zeros(0, dtype=np.float32)
-    return np.ascontiguousarray(np.concatenate(chunks).astype(np.float32, copy=False))
+    from audio_utils import decode_audio_16k as _decode
+    return _decode(path)
 
 
 class TinyASR:

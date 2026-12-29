@@ -6,7 +6,7 @@
 
 ## Возможности
 
-- **Выбор модели**: Whisper (`tiny` … `large-v3`, `large-v3-turbo`, `distil-large-v3`) или **TinyASR** — лёгкий движок распознавания на процессоре (модель ~45 МБ, языки ru/en/uk, скачивается при первом использовании).
+- **Выбор модели**: Whisper (`tiny` … `large-v3`, `large-v3-turbo`, `distil-large-v3`), **GigaAM-v4** — лучшая для русского языка (и английского), работает на процессоре, модель ~240 МБ; или **TinyASR** — совсем лёгкий движок на процессоре (модель ~45 МБ, языки ru/en/uk). Модели GigaAM и TinyASR скачиваются при первом использовании.
 - **Оценка времени** до старта обработки (после первого файла калибруется по реальному замеру на вашем железе).
 - **Слежение за папкой**: новые аудио/видео файлы автоматически попадают в очередь и обрабатываются; по завершении — уведомление, куда всё сложено.
 - **Папка проекта**: после обработки исходник и результаты (.txt / .srt / .ai.txt) автоматически переносятся в выбранную папку. Не выбрана — всё остаётся рядом с файлом.
@@ -36,18 +36,18 @@ venv\Scripts\pip install pyinstaller
 venv\Scripts\python -m PyInstaller --noconfirm --windowed --name Transcriber `
   --collect-all ctranslate2 --collect-all faster_whisper --collect-all av `
   --collect-all tokenizers --collect-all onnxruntime --collect-all huggingface_hub `
-  --collect-all pystray `
+  --collect-all pystray --collect-all onnx_asr `
   --add-binary "vendor\tinyasr\tinyasr_dll.dll;." `
   --add-data "venv\Lib\site-packages\nvidia;nvidia" transcriber.py
 ```
 
 Готовая программа — в `dist\Transcriber\`. Папку можно копировать на другой компьютер как есть (Windows 10/11 64-бит; без видеокарты NVIDIA будет работать на процессоре).
 
-`vendor\tinyasr\tinyasr_dll.dll` — Windows-библиотека движка [TinyASR](https://github.com/dkaraush/tinyasr) (GPL-3.0-or-later), уже лежит в репозитории; как её пересобрать — см. [vendor/tinyasr/README.md](vendor/tinyasr/README.md). Модели TinyASR (около 45 МБ) программа скачивает сама при первом использовании.
+`vendor\tinyasr\tinyasr_dll.dll` — Windows-библиотека движка [TinyASR](https://github.com/dkaraush/tinyasr) (GPL-3.0-or-later), уже лежит в репозитории; как её пересобрать — см. [vendor/tinyasr/README.md](vendor/tinyasr/README.md). Модели TinyASR (около 45 МБ) и GigaAM-v4 (около 240 МБ) программа скачивает сама при первом использовании; GigaAM-v4 работает через ONNX Runtime (пакет `onnx-asr`, уже в `requirements.txt`), дополнительных сборок не требует.
 
 ## Как пользоваться
 
-1. Выберите модель (рекомендуется `large-v3-turbo`; `TinyASR` — лёгкий вариант для процессора, ~45 МБ, ru/en/uk), устройство и язык.
+1. Выберите модель (`large-v3-turbo` — для видеокарты NVIDIA; `GigaAM-v4` — лучшая для русского языка на процессоре, ~240 МБ; `TinyASR` — лёгкий вариант для процессора, ~45 МБ, ru/en/uk), устройство и язык.
 2. Добавьте файлы кнопкой «Выбрать файлы…» / «Обработать папку…», перетащите их в окно или включите слежение за папкой.
 3. При желании укажите «Папку проекта» — туда переедут исходники и результаты.
 4. Нажмите «Начать обработку». Двойной клик (или Enter) по готовому файлу открывает текст; кнопки «Открыть конспект» и «Папка с результатом» открывают `.ai.txt` и папку с файлами.
