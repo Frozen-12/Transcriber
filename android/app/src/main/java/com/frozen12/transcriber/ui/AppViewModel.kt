@@ -158,6 +158,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private var downloadJob: Job? = null
     @Volatile private var stopNow = false
     @Volatile private var aiSignal: CancelSignal? = null
+    // Запись, завершившаяся во время обработки очереди: запустить её распознавание после текущей очереди.
+    @Volatile private var autoStartAfterQueue = false
     private val player: RecordingPlayer by lazy { RecordingPlayer(viewModelScope) }
 
     init {
@@ -539,7 +541,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     fun startRecording() {
         val st = _state.value
-        if (st.busy || st.downloading || st.recorder.active || st.recorder.starting) return
+        // Запись можно начинать и во время обработки очереди (распознавание идёт в другой корутине,
+        // у диктофона своя потоковая сессия TinyASR). Нельзя только во время загрузки модели.
+        if (st.downloading || st.recorder.active || st.recorder.starting) return
+        val wasBusy = st.busy
+        val prevStatus = st.status
         runCatching { player.stop() }
         _state.update { it.copy(status = "Подготовка записи…") }
         viewModelScope.launch(Dispatchers.IO) {
@@ -550,7 +556,14 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     status = { s -> _state.update { it.copy(status = s) } },
                     progress = { p -> _state.update { it.copy(downloadProgress = p) } },
                 )
-                _state.update { it.copy(downloadProgress = null, status = "Идёт запись…") }
+                _state.update { cur ->
+                    cur.copy(
+                        downloadProgress = null,
+                        // если параллельно идёт обработка — возвращаем её статус, а не «Идёт запись…»
+                        status = if (cur.busy && prevStatus.isNotBlank() && prevStatus != "Готов к работе") prevStatus
+                        else "Идёт запись…",
+                    )
+                }
             } catch (e: Exception) {
                 _state.update {
                     it.copy(
@@ -587,11 +600,38 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             fin.savedTo != null -> "Запись сохранена: ${fin.savedTo}"
             else -> "Запись готова: ${fin.name} (не удалось скопировать в «Загрузки»)"
         }
-        _state.update { it.copy(items = it.items + item, status = saved) }
+        // Синхронно снимаем флаг записи в UiState: событие finished приходит после сброса
+        // состояния RecorderController, а коллектор StateFlow может ещё не успеть обновиться.
+        _state.update { it.copy(items = it.items + item, status = saved, recorder = RecorderController.state.value) }
         refreshRecordings()
-        if (_state.value.autoProcessRecording && !_state.value.busy && !_state.value.downloading) {
-            startProcessing()
+        if (_state.value.autoProcessRecording) {
+            // Если очередь сейчас обрабатывается (или качается модель) — запустим новую запись
+            // автоматически, как только текущая обработка завершится.
+            autoStartAfterQueue = true
+            maybeAutoProcess()
         }
+    }
+
+    /**
+     * Запустить ожидающую запись, если включено «Распознать после остановки» и ничего не мешает
+     * (нет активной обработки, загрузки модели или другой записи). Вызывается после окончания
+     * обработки очереди, загрузки модели и остановки записи.
+     */
+    @Synchronized
+    private fun maybeAutoProcess() {
+        if (!autoStartAfterQueue) return
+        val st = _state.value
+        if (!st.autoProcessRecording) {
+            autoStartAfterQueue = false
+            return
+        }
+        if (st.busy || st.downloading || st.recorder.active || st.recorder.starting) return
+        if (st.items.none { it.status == ItemStatus.PENDING }) {
+            autoStartAfterQueue = false
+            return
+        }
+        autoStartAfterQueue = false
+        startProcessing()
     }
 
     // ---------- мои записи: проигрывание, переименование, удаление ----------
@@ -949,6 +989,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             } finally {
                 _state.update { it.copy(downloading = false, downloadProgress = null) }
                 refreshModels()
+                maybeAutoProcess()
             }
         }
     }
@@ -984,10 +1025,6 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             _state.update { it.copy(status = "Дождитесь окончания обработки или остановите её") }
             return
         }
-        if (st.recorder.active || st.recorder.starting) {
-            _state.update { it.copy(status = "Сначала остановите запись") }
-            return
-        }
         val item = st.items.firstOrNull { it.id == id } ?: return
         if (item.status == ItemStatus.PROCESSING) return
         updateItem(id) {
@@ -1019,10 +1056,6 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val st = _state.value
         if (st.busy || st.downloading) {
             _state.update { it.copy(status = "Обработка уже идёт — остановите её или дождитесь завершения") }
-            return
-        }
-        if (st.recorder.active || st.recorder.starting) {
-            _state.update { it.copy(status = "Сначала остановите запись") }
             return
         }
         val pending = st.items.filter { it.status == ItemStatus.PENDING }
@@ -1199,6 +1232,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         } finally {
             aiSignal = null
             val stopped = stopNow
+            val skippedRest = _state.value.stopRequested
             stopNow = false
             _state.update {
                 it.copy(
@@ -1206,8 +1240,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     status = if (stopped) "Обработка остановлена" else it.status,
                 )
             }
+            // Если пользователь остановил обработку, новую запись автоматически не запускаем.
+            if (stopped || skippedRest) autoStartAfterQueue = false
             refreshModels()
             refreshEstimate()
+            maybeAutoProcess()
         }
     }
 

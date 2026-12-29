@@ -4,6 +4,7 @@ import java.io.File
 import java.io.FileOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
+import java.util.concurrent.ConcurrentHashMap
 import java.util.zip.GZIPInputStream
 
 /** Описание удалённого файла модели (имя на диске, имя .gz в репозитории и примерный размер). */
@@ -99,10 +100,13 @@ class ModelStore(val root: File) {
         File(whisperDir, f.name + ".tmp").delete()
     }
 
-    @Synchronized
     fun ensureWhisper(model: TranscriberModel, status: (String) -> Unit, progress: (Float) -> Unit = {}) {
         val rf = ModelFiles.whisperFiles[model] ?: throw RuntimeException("Неизвестная модель Whisper: ${model.name}")
-        downloadMissing(listOf(rf), whisperDir, listOf(ModelFiles.WHISPER_URL), model.title, status, progress)
+        // Блокировка общая для всех экземпляров ModelStore (обработка очереди и диктофон
+        // создают свои ModelStore): параллельная загрузка одних и тех же файлов недопустима.
+        synchronized(lockFor(whisperDir)) {
+            downloadMissing(listOf(rf), whisperDir, listOf(ModelFiles.WHISPER_URL), model.title, status, progress)
+        }
     }
 
     // ---------- Диаризация (разделение по участникам) ----------
@@ -122,63 +126,73 @@ class ModelStore(val root: File) {
         diarizationDir.listFiles()?.forEach { it.delete() }
     }
 
-    @Synchronized
     fun ensureDiarization(status: (String) -> Unit, progress: (Float) -> Unit = {}) {
-        diarizationDir.mkdirs()
-        val todo = diarFiles.filter { val f = File(diarizationDir, it.name); !(f.isFile && f.length() > 0) }
-        if (todo.isEmpty()) {
-            progress(1f)
-            return
-        }
-        val total = todo.sumOf { it.approxBytes.coerceAtLeast(1L) }
-        var done = 0L
-        for ((idx, df) in todo.withIndex()) {
-            val finalFile = File(diarizationDir, df.name)
-            var ok = false
-            var lastErr: Exception? = null
-            for (attempt in 1..3) {
-                val part = File(diarizationDir, df.name + ".part")
-                try {
-                    status("Скачивание диаризации: ${df.name} (${idx + 1} из ${todo.size})…")
-                    downloadOne(df.url, part, RemoteFile(df.name, approxBytes = df.approxBytes), "диаризация", status) { frac ->
-                        progress(((done + frac * df.approxBytes) / total).coerceIn(0f, 1f))
-                    }
-                    if (!part.renameTo(finalFile)) {
-                        part.copyTo(finalFile, overwrite = true)
+        synchronized(lockFor(diarizationDir)) {
+            diarizationDir.mkdirs()
+            val todo = diarFiles.filter { val f = File(diarizationDir, it.name); !(f.isFile && f.length() > 0) }
+            if (todo.isEmpty()) {
+                progress(1f)
+                return
+            }
+            val total = todo.sumOf { it.approxBytes.coerceAtLeast(1L) }
+            var done = 0L
+            for ((idx, df) in todo.withIndex()) {
+                val finalFile = File(diarizationDir, df.name)
+                var ok = false
+                var lastErr: Exception? = null
+                for (attempt in 1..3) {
+                    val part = File(diarizationDir, df.name + ".part")
+                    try {
+                        status("Скачивание диаризации: ${df.name} (${idx + 1} из ${todo.size})…")
+                        downloadOne(df.url, part, RemoteFile(df.name, approxBytes = df.approxBytes), "диаризация", status) { frac ->
+                            progress(((done + frac * df.approxBytes) / total).coerceIn(0f, 1f))
+                        }
+                        if (!part.renameTo(finalFile)) {
+                            part.copyTo(finalFile, overwrite = true)
+                            part.delete()
+                        }
+                        ok = true
+                        break
+                    } catch (e: Exception) {
+                        lastErr = e
                         part.delete()
-                    }
-                    ok = true
-                    break
-                } catch (e: Exception) {
-                    lastErr = e
-                    part.delete()
-                    if (attempt < 3) {
-                        status("Повтор загрузки ${df.name} ($attempt из 2)…")
-                        Thread.sleep(1500L * attempt)
+                        if (attempt < 3) {
+                            status("Повтор загрузки ${df.name} ($attempt из 2)…")
+                            Thread.sleep(1500L * attempt)
+                        }
                     }
                 }
+                if (!ok) {
+                    throw RuntimeException(
+                        "Не удалось скачать модели диаризации (${df.name}): ${lastErr?.message ?: "ошибка сети"}. " +
+                            "Проверьте интернет и повторите."
+                    )
+                }
+                done += df.approxBytes
+                progress((done.toFloat() / total).coerceIn(0f, 1f))
             }
-            if (!ok) {
-                throw RuntimeException(
-                    "Не удалось скачать модели диаризации (${df.name}): ${lastErr?.message ?: "ошибка сети"}. " +
-                        "Проверьте интернет и повторите."
-                )
-            }
-            done += df.approxBytes
-            progress((done.toFloat() / total).coerceIn(0f, 1f))
+            progress(1f)
         }
-        progress(1f)
     }
 
-    @Synchronized
     fun ensureGigaam(status: (String) -> Unit, progress: (Float) -> Unit = {}) {
-        downloadMissing(ModelFiles.gigaam, gigaamDir, listOf(ModelFiles.GIGAAM_URL), "GigaAM-v4", status, progress)
-        downloadMissing(ModelFiles.vad, vadDir, listOf(ModelFiles.VAD_URL), "Silero VAD", status, progress)
+        synchronized(lockFor(gigaamDir)) {
+            downloadMissing(ModelFiles.gigaam, gigaamDir, listOf(ModelFiles.GIGAAM_URL), "GigaAM-v4", status, progress)
+            downloadMissing(ModelFiles.vad, vadDir, listOf(ModelFiles.VAD_URL), "Silero VAD", status, progress)
+        }
     }
 
-    @Synchronized
     fun ensureTinyAsr(status: (String) -> Unit, progress: (Float) -> Unit = {}) {
-        downloadMissing(ModelFiles.tinyasr, tinyasrDir, ModelFiles.tinyasrUrls, "TinyASR", status, progress)
+        synchronized(lockFor(tinyasrDir)) {
+            downloadMissing(ModelFiles.tinyasr, tinyasrDir, ModelFiles.tinyasrUrls, "TinyASR", status, progress)
+        }
+    }
+
+    private companion object {
+        // Общие блокировки загрузки по каталогу модели (на все экземпляры ModelStore в процессе).
+        private val downloadLocks = ConcurrentHashMap<String, Any>()
+
+        fun lockFor(dir: File): Any = downloadLocks.computeIfAbsent(dir.absolutePath) { Any() }
     }
 
     private fun downloadMissing(

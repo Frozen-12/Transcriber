@@ -461,7 +461,6 @@ private fun EmptyQueueHint() {
 private fun BottomActionBar(vm: AppViewModel, state: UiState) {
     val hasPending = state.items.any { it.status == ItemStatus.PENDING }
     val hasDone = state.items.any { it.status == ItemStatus.DONE }
-    val recording = state.recorder.active || state.recorder.starting
     Column(Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 8.dp)) {
         val dp = state.downloadProgress
         if (dp != null) {
@@ -469,7 +468,7 @@ private fun BottomActionBar(vm: AppViewModel, state: UiState) {
             Spacer(Modifier.height(8.dp))
         }
         Text(
-            if (recording) "Идёт запись — обработка очереди станет доступна после остановки" else state.status,
+            state.status,
             color = Palette.muted,
             fontSize = 14.sp,
             lineHeight = 19.sp,
@@ -513,7 +512,8 @@ private fun BottomActionBar(vm: AppViewModel, state: UiState) {
                 text = "Начать обработку",
                 icon = AppIcons.Play,
                 onClick = { vm.startProcessing() },
-                enabled = !state.downloading && !recording && hasPending,
+                // Обработку можно запускать и во время записи — они работают параллельно.
+                enabled = !state.downloading && hasPending,
                 containerColor = Palette.green,
                 contentColor = Palette.onGreen,
                 modifier = Modifier.fillMaxWidth(),

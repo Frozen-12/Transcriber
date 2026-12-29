@@ -566,7 +566,7 @@ private fun AboutCard() {
     SectionCard {
         SectionLabel("О программе")
         Spacer(Modifier.height(8.dp))
-        Text("Умный диктофон · версия 1.5.0", color = Palette.fg, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+        Text("Умный диктофон · версия 1.6.0", color = Palette.fg, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
         Spacer(Modifier.height(6.dp))
         Text(
             "Запись с микрофона, импорт из Диктофона, распознавание и конспект. " +

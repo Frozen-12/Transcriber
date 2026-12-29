@@ -235,7 +235,8 @@ fun RecorderScreen(vm: AppViewModel, state: UiState, modifier: Modifier = Modifi
 
 @Composable
 private fun IdleHeroCard(vm: AppViewModel, state: UiState, onStart: () -> Unit) {
-    val canRecord = !state.busy && !state.downloading
+    // Запись доступна и во время обработки очереди; блокирует её только загрузка модели.
+    val canRecord = !state.downloading
     Surface(
         color = Palette.panel,
         shape = RoundedCornerShape(26.dp),
@@ -285,7 +286,6 @@ private fun IdleHeroCard(vm: AppViewModel, state: UiState, onStart: () -> Unit) 
             Text(
                 when {
                     state.downloading -> "Идёт загрузка модели…"
-                    state.busy -> "Идёт обработка файлов…"
                     else -> "Начать запись"
                 },
                 style = MaterialTheme.typography.titleLarge,
@@ -295,7 +295,7 @@ private fun IdleHeroCard(vm: AppViewModel, state: UiState, onStart: () -> Unit) 
             Text(
                 when {
                     state.downloading -> "Дождитесь окончания загрузки — запись станет доступна"
-                    state.busy -> "Запись доступна после завершения обработки очереди"
+                    state.busy -> "Запись пойдёт параллельно с обработкой очереди"
                     else -> "Нажмите, чтобы записать речь с микрофона"
                 },
                 style = MaterialTheme.typography.bodyMedium,
