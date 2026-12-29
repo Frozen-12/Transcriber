@@ -11,6 +11,7 @@ import androidx.lifecycle.viewModelScope
 import com.frozen12.transcriber.audio.AudioDecoder
 import com.frozen12.transcriber.engine.AiConfig
 import com.frozen12.transcriber.engine.AiSummary
+import com.frozen12.transcriber.engine.DEFAULT_WHISPER_PROMPT
 import com.frozen12.transcriber.engine.DeviceRecording
 import com.frozen12.transcriber.engine.DeviceRecordings
 import com.frozen12.transcriber.engine.Formats
@@ -19,6 +20,7 @@ import com.frozen12.transcriber.engine.ModelStore
 import com.frozen12.transcriber.engine.Segment
 import com.frozen12.transcriber.engine.TinyAsrEngine
 import com.frozen12.transcriber.engine.TranscriberModel
+import com.frozen12.transcriber.engine.WhisperEngine
 import com.frozen12.transcriber.export.ResultExporter
 import com.frozen12.transcriber.recorder.RecorderController
 import kotlinx.coroutines.CancellationException
@@ -59,6 +61,7 @@ data class UiState(
     val language: String = "ru", // ru / en / auto
     val srt: Boolean = false,
     val structured: Boolean = true,
+    val whisperPrompt: String = DEFAULT_WHISPER_PROMPT,
     val items: List<QueueItem> = emptyList(),
     val busy: Boolean = false,
     val stopRequested: Boolean = false,
@@ -87,6 +90,12 @@ data class UiState(
     val aiServerKey: String = "",
     val aiServerModel: String = "",
     val aiPrompt: String = AiSummary.DEFAULT_AI_PROMPT,
+    val aiGoModels: List<String> = AiSummary.GO_MODELS_DEFAULT,
+    val aiKimiModels: List<String> = AiSummary.KIMI_MODELS,
+    val aiServerModels: List<String> = emptyList(),
+    val aiBusy: String? = null, // "models" — запрос списка моделей, "test" — проверка подключения
+    val aiStatus: String? = null,
+    val aiStatusOk: Boolean = false,
     // импорт из диктофона
     val importOpen: Boolean = false,
     val importLoading: Boolean = false,
@@ -103,6 +112,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     private var giga: GigaAmEngine? = null
     private var tiny: TinyAsrEngine? = null
+    private var whisper: WhisperEngine? = null
+    private var whisperModel: TranscriberModel? = null
     private val nextId = AtomicLong(1)
     private var processJob: Job? = null
     private var downloadJob: Job? = null
@@ -116,6 +127,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 language = prefs.getString("language", "ru") ?: "ru",
                 srt = prefs.getBoolean("srt", false),
                 structured = prefs.getBoolean("structured", true),
+                whisperPrompt = prefs.getString("whisper_prompt", DEFAULT_WHISPER_PROMPT) ?: DEFAULT_WHISPER_PROMPT,
                 liveTranscriptEnabled = prefs.getBoolean("live_transcript", true),
                 autoProcessRecording = prefs.getBoolean("auto_process_recording", true),
                 aiEnabled = prefs.getBoolean("ai_enabled", false),
@@ -130,6 +142,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 aiServerKey = prefs.getString("ai_server_key", "") ?: "",
                 aiServerModel = prefs.getString("ai_server_model", "") ?: "",
                 aiPrompt = prefs.getString("ai_prompt", AiSummary.DEFAULT_AI_PROMPT) ?: AiSummary.DEFAULT_AI_PROMPT,
+                aiGoModels = loadList("ai_go_models", AiSummary.GO_MODELS_DEFAULT),
+                aiKimiModels = loadList("ai_kimi_models", AiSummary.KIMI_MODELS),
+                aiServerModels = loadList("ai_server_models", emptyList()),
                 recorder = RecorderController.state.value,
             )
         }
@@ -142,17 +157,23 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    private fun modelReady(m: TranscriberModel): Boolean = when {
+        m.isWhisper -> store.whisperReady(m)
+        m == TranscriberModel.GIGAAM -> store.gigaamReady()
+        else -> store.tinyasrReady()
+    }
+
+    private fun modelSize(m: TranscriberModel): Long = when {
+        m.isWhisper -> store.whisperSize(m)
+        m == TranscriberModel.GIGAAM -> store.gigaamSize()
+        else -> store.tinyasrSize()
+    }
+
     private fun refreshModels() {
         _state.update {
             it.copy(
-                modelReady = mapOf(
-                    TranscriberModel.GIGAAM to store.gigaamReady(),
-                    TranscriberModel.TINYASR to store.tinyasrReady(),
-                ),
-                modelSize = mapOf(
-                    TranscriberModel.GIGAAM to store.gigaamSize(),
-                    TranscriberModel.TINYASR to store.tinyasrSize(),
-                ),
+                modelReady = TranscriberModel.entries.associateWith { m -> modelReady(m) },
+                modelSize = TranscriberModel.entries.associateWith { m -> modelSize(m) },
             )
         }
     }
@@ -186,6 +207,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         _state.update { it.copy(structured = v) }
     }
 
+    fun setWhisperPrompt(v: String) {
+        prefs.edit().putString("whisper_prompt", v).apply()
+        _state.update { it.copy(whisperPrompt = v) }
+    }
+
     fun setShowSettings(v: Boolean) {
         _state.update { it.copy(showSettings = v) }
     }
@@ -212,6 +238,16 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun setStr(key: String, value: String) = prefs.edit().putString(key, value).apply()
 
+    private fun loadList(key: String, fallback: List<String>): List<String> {
+        val raw = prefs.getString(key, null) ?: return fallback
+        val list = raw.split('\n').map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+        return if (list.isEmpty()) fallback else list
+    }
+
+    private fun saveList(key: String, list: List<String>) {
+        prefs.edit().putString(key, list.joinToString("\n")).apply()
+    }
+
     fun setAiEnabled(v: Boolean) {
         prefs.edit().putBoolean("ai_enabled", v).apply()
         _state.update { it.copy(aiEnabled = v) }
@@ -219,17 +255,17 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     fun setAiProvider(v: String) {
         setStr("ai_provider", v)
-        _state.update { it.copy(aiProvider = v) }
+        _state.update { it.copy(aiProvider = v, aiStatus = null, aiStatusOk = false) }
     }
 
     fun setAiGoKey(v: String) {
         setStr("ai_go_key", v)
-        _state.update { it.copy(aiGoKey = v) }
+        _state.update { it.copy(aiGoKey = v, aiStatus = null, aiStatusOk = false) }
     }
 
     fun setAiGoModel(v: String) {
         setStr("ai_go_model", v)
-        _state.update { it.copy(aiGoModel = v) }
+        _state.update { it.copy(aiGoModel = v, aiStatus = null, aiStatusOk = false) }
     }
 
     fun setAiGoEffort(v: String) {
@@ -239,37 +275,146 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     fun setAiKimiKey(v: String) {
         setStr("ai_kimi_key", v)
-        _state.update { it.copy(aiKimiKey = v) }
+        _state.update { it.copy(aiKimiKey = v, aiStatus = null, aiStatusOk = false) }
     }
 
     fun setAiKimiRegion(v: String) {
         setStr("ai_kimi_region", v)
-        _state.update { it.copy(aiKimiRegion = v) }
+        _state.update { it.copy(aiKimiRegion = v, aiStatus = null, aiStatusOk = false) }
     }
 
     fun setAiKimiModel(v: String) {
         setStr("ai_kimi_model", v)
-        _state.update { it.copy(aiKimiModel = v) }
+        _state.update { it.copy(aiKimiModel = v, aiStatus = null, aiStatusOk = false) }
     }
 
     fun setAiServerUrl(v: String) {
         setStr("ai_server_url", v)
-        _state.update { it.copy(aiServerUrl = v) }
+        _state.update { it.copy(aiServerUrl = v, aiStatus = null, aiStatusOk = false) }
     }
 
     fun setAiServerKey(v: String) {
         setStr("ai_server_key", v)
-        _state.update { it.copy(aiServerKey = v) }
+        _state.update { it.copy(aiServerKey = v, aiStatus = null, aiStatusOk = false) }
     }
 
     fun setAiServerModel(v: String) {
         setStr("ai_server_model", v)
-        _state.update { it.copy(aiServerModel = v) }
+        _state.update { it.copy(aiServerModel = v, aiStatus = null, aiStatusOk = false) }
     }
 
     fun setAiPrompt(v: String) {
         setStr("ai_prompt", v)
         _state.update { it.copy(aiPrompt = v) }
+    }
+
+    /** Запросить у провайдера список доступных моделей (для раскрывающегося списка). */
+    fun refreshAiModels() {
+        val st = _state.value
+        if (st.aiBusy != null) return
+        val provider = st.aiProvider
+        _state.update { it.copy(aiBusy = "models", aiStatus = "Запрос списка моделей…", aiStatusOk = false) }
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                when (provider) {
+                    "kimi" -> {
+                        val models = AiSummary.fetchKimiModels(st.aiKimiKey, st.aiKimiRegion).map { it.id }
+                        saveList("ai_kimi_models", models)
+                        _state.update {
+                            it.copy(
+                                aiBusy = null, aiKimiModels = models,
+                                aiStatus = "Доступно моделей Kimi: ${models.size}", aiStatusOk = true,
+                            )
+                        }
+                    }
+                    "server" -> {
+                        val models = AiSummary.fetchServerModels(st.aiServerUrl, st.aiServerKey).map { it.id }
+                        saveList("ai_server_models", models)
+                        var chosen = st.aiServerModel
+                        var extra = ""
+                        if (chosen.isBlank() && models.isNotEmpty()) {
+                            chosen = models.first()
+                            setStr("ai_server_model", chosen)
+                            extra = " · выбрана $chosen"
+                        }
+                        _state.update {
+                            it.copy(
+                                aiBusy = null, aiServerModels = models, aiServerModel = chosen,
+                                aiStatus = "Сервер доступен, моделей: ${models.size}$extra", aiStatusOk = true,
+                            )
+                        }
+                    }
+                    else -> {
+                        val models = AiSummary.fetchGoCatalog(st.aiGoKey).map { it.id }
+                        saveList("ai_go_models", models)
+                        _state.update {
+                            it.copy(
+                                aiBusy = null, aiGoModels = models,
+                                aiStatus = "Доступно моделей OpenCode Go: ${models.size}", aiStatusOk = true,
+                            )
+                        }
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _state.update {
+                    it.copy(
+                        aiBusy = null,
+                        aiStatus = (e.message ?: "не удалось получить список моделей").take(240),
+                        aiStatusOk = false,
+                    )
+                }
+            }
+        }
+    }
+
+    /** Проверить подключение к API: список моделей + минимальный запрос выбранной модели. */
+    fun testAiConnection() {
+        val st = _state.value
+        if (st.aiBusy != null) return
+        val cfg = aiConfig(st)
+        _state.update { it.copy(aiBusy = "test", aiStatus = "Проверка подключения…", aiStatusOk = false) }
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val res = AiSummary.testConnection(cfg)
+                val fetched = res.models
+                if (fetched != null) {
+                    val ids = fetched.map { it.id }
+                    when (cfg.provider) {
+                        "kimi" -> {
+                            saveList("ai_kimi_models", ids)
+                            _state.update { it.copy(aiKimiModels = ids) }
+                        }
+                        "server" -> {
+                            saveList("ai_server_models", ids)
+                            _state.update { it.copy(aiServerModels = ids) }
+                        }
+                        else -> {
+                            saveList("ai_go_models", ids)
+                            _state.update { it.copy(aiGoModels = ids) }
+                        }
+                    }
+                }
+                if (cfg.provider == "server" && cfg.serverModel.isBlank()) {
+                    fetched?.firstOrNull()?.let { first ->
+                        setStr("ai_server_model", first.id)
+                        _state.update { it.copy(aiServerModel = first.id) }
+                    }
+                }
+                _state.update { it.copy(aiBusy = null, aiStatus = res.message, aiStatusOk = res.ok) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _state.update {
+                    it.copy(
+                        aiBusy = null,
+                        aiStatus = (e.message ?: "ошибка проверки подключения").take(240),
+                        aiStatusOk = false,
+                    )
+                }
+            }
+        }
     }
 
     private fun aiConfig(s: UiState): AiConfig = AiConfig(
@@ -287,7 +432,14 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private fun speedFor(m: TranscriberModel): Double {
         val saved = prefs.getFloat(speedKey(m), 0f).toDouble()
         if (saved > 0) return saved
-        return if (m == TranscriberModel.TINYASR) 50.0 else 20.0
+        return when (m) {
+            TranscriberModel.TINYASR -> 50.0
+            TranscriberModel.GIGAAM -> 20.0
+            TranscriberModel.WHISPER_TINY -> 8.0
+            TranscriberModel.WHISPER_BASE -> 5.0
+            TranscriberModel.WHISPER_SMALL -> 2.0
+            TranscriberModel.WHISPER_TURBO -> 0.5
+        }
     }
 
     private fun estimate(m: TranscriberModel, dur: Double?): Double? {
@@ -539,13 +691,46 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     // ---------- загрузка моделей ----------
 
+    private fun closeOtherEngines(keep: TranscriberModel) {
+        if (!keep.isWhisper && whisper != null) {
+            whisper?.close(); whisper = null; whisperModel = null
+        }
+        if (keep != TranscriberModel.GIGAAM && giga != null) {
+            giga?.close(); giga = null
+        }
+        if (keep != TranscriberModel.TINYASR && tiny != null) {
+            tiny?.close(); tiny = null
+        }
+    }
+
     private fun ensureEngine(model: TranscriberModel) {
-        when (model) {
-            TranscriberModel.GIGAAM -> {
-                if (giga != null) return
-                if (tiny != null) {
-                    tiny?.close(); tiny = null
+        closeOtherEngines(model)
+        when {
+            model.isWhisper -> {
+                if (whisper != null && whisperModel == model) return
+                if (whisper != null) {
+                    whisper?.close(); whisper = null; whisperModel = null
                 }
+                store.ensureWhisper(
+                    model,
+                    status = { s -> _state.update { it.copy(status = s) } },
+                    progress = { p -> _state.update { it.copy(downloadProgress = p) } },
+                )
+                _state.update { it.copy(downloadProgress = null, status = "Загрузка ${model.title}…") }
+                val file = store.whisperFile(model) ?: throw RuntimeException("Не найден файл модели ${model.title}")
+                val eng = WhisperEngine(file)
+                try {
+                    eng.ensure { s -> _state.update { it.copy(status = s) } }
+                } catch (e: Exception) {
+                    eng.close()
+                    throw e
+                }
+                whisper = eng
+                whisperModel = model
+                refreshModels()
+            }
+            model == TranscriberModel.GIGAAM -> {
+                if (giga != null) return
                 store.ensureGigaam(
                     status = { s -> _state.update { it.copy(status = s) } },
                     progress = { p -> _state.update { it.copy(downloadProgress = p) } },
@@ -555,11 +740,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 giga = GigaAmEngine(store.gigaamDir, pre, store.vadDir)
                 refreshModels()
             }
-            TranscriberModel.TINYASR -> {
+            else -> {
                 if (tiny != null) return
-                if (giga != null) {
-                    giga?.close(); giga = null
-                }
                 store.ensureTinyAsr(
                     status = { s -> _state.update { it.copy(status = s) } },
                     progress = { p -> _state.update { it.copy(downloadProgress = p) } },
@@ -584,12 +766,17 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         downloadJob = viewModelScope.launch(Dispatchers.IO) {
             _state.update { it.copy(downloading = true, downloadProgress = 0f, status = "Подготовка к загрузке…") }
             try {
-                when (model) {
-                    TranscriberModel.GIGAAM -> store.ensureGigaam(
+                when {
+                    model.isWhisper -> store.ensureWhisper(
+                        model,
                         status = { s -> _state.update { it.copy(status = s) } },
                         progress = { p -> _state.update { it.copy(downloadProgress = p) } },
                     )
-                    TranscriberModel.TINYASR -> store.ensureTinyAsr(
+                    model == TranscriberModel.GIGAAM -> store.ensureGigaam(
+                        status = { s -> _state.update { it.copy(status = s) } },
+                        progress = { p -> _state.update { it.copy(downloadProgress = p) } },
+                    )
+                    else -> store.ensureTinyAsr(
                         status = { s -> _state.update { it.copy(status = s) } },
                         progress = { p -> _state.update { it.copy(downloadProgress = p) } },
                     )
@@ -606,12 +793,21 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     fun deleteModel(model: TranscriberModel) {
         if (_state.value.busy || _state.value.downloading || _state.value.recorder.active) return
-        if (model == TranscriberModel.GIGAAM) {
-            giga?.close(); giga = null
-            store.deleteGigaam()
-        } else {
-            tiny?.close(); tiny = null
-            store.deleteTinyAsr()
+        when {
+            model.isWhisper -> {
+                if (whisperModel == model) {
+                    whisper?.close(); whisper = null; whisperModel = null
+                }
+                store.deleteWhisper(model)
+            }
+            model == TranscriberModel.GIGAAM -> {
+                giga?.close(); giga = null
+                store.deleteGigaam()
+            }
+            else -> {
+                tiny?.close(); tiny = null
+                store.deleteTinyAsr()
+            }
         }
         refreshModels()
         _state.update { it.copy(status = "Модель ${model.title} удалена") }
@@ -664,12 +860,15 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     if (pcm.size < 1600) throw RuntimeException("Слишком короткая запись")
                     val dur = pcm.size / 16000.0
                     updateItem(id) { it.copy(durationSec = dur) }
-                    val segments: List<Segment> = if (tiny != null) {
-                        tiny!!.transcribe(pcm, langArg(_state.value.language)) { p ->
+                    val langNow = langArg(_state.value.language)
+                    val segments: List<Segment> = when {
+                        whisper != null -> whisper!!.transcribe(
+                            pcm, langNow, _state.value.whisperPrompt,
+                        ) { p -> updateItem(id) { it.copy(progress = p) } }
+                        tiny != null -> tiny!!.transcribe(pcm, langNow) { p ->
                             updateItem(id) { it.copy(progress = p) }
                         }
-                    } else {
-                        giga!!.transcribe(pcm) { p ->
+                        else -> giga!!.transcribe(pcm) { p ->
                             updateItem(id) { it.copy(progress = p) }
                         }
                     }
@@ -709,7 +908,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                             aiText = aiText, aiFile = aiFile, aiError = aiErr,
                         )
                     }
-                    calibrate(modelAtStart, dur, realSec)
+                    // Калибруем скорость только по записям с распознанной речью: тишина обрабатывается
+                    // мгновенно и сильно завышала бы оценку времени.
+                    if (plain.isNotBlank()) calibrate(modelAtStart, dur, realSec)
                     _state.update { it.copy(status = "Готово: ${item.name}") }
                 } catch (e: CancellationException) {
                     throw e
@@ -736,6 +937,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         processJob?.cancel()
         runCatching { giga?.close() }
         runCatching { tiny?.close() }
+        runCatching { whisper?.close() }
     }
 
     companion object {

@@ -36,13 +36,23 @@ object ModelFiles {
         "https://huggingface.co/TelegramMessenger/TinyASR/resolve/main/models/",
         "https://raw.githubusercontent.com/dkaraush/tinyasr/main/models/",
     )
+
+    // Whisper (whisper.cpp, ggml-модели в квантовании Q5) — по файлу на вариант
+    const val WHISPER_URL = "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/"
+    val whisperFiles: Map<TranscriberModel, RemoteFile> = mapOf(
+        TranscriberModel.WHISPER_TINY to RemoteFile("ggml-tiny-q5_1.bin", approxBytes = 32_152_673),
+        TranscriberModel.WHISPER_BASE to RemoteFile("ggml-base-q5_1.bin", approxBytes = 59_707_625),
+        TranscriberModel.WHISPER_SMALL to RemoteFile("ggml-small-q5_1.bin", approxBytes = 190_085_487),
+        TranscriberModel.WHISPER_TURBO to RemoteFile("ggml-large-v3-turbo-q5_0.bin", approxBytes = 574_041_195),
+    )
 }
 
-/** Хранение и загрузка моделей в filesDir/models (GigaAM, Silero VAD, TinyASR). */
+/** Хранение и загрузка моделей в filesDir/models (GigaAM, Silero VAD, TinyASR, Whisper). */
 class ModelStore(val root: File) {
     val gigaamDir = File(root, "gigaam")
     val vadDir = File(root, "vad")
     val tinyasrDir = File(root, "tinyasr")
+    val whisperDir = File(root, "whisper")
 
     private fun present(files: List<RemoteFile>, dir: File) =
         files.all { val f = File(dir, it.name); f.isFile && f.length() > 0 }
@@ -61,6 +71,29 @@ class ModelStore(val root: File) {
 
     fun deleteTinyAsr() {
         tinyasrDir.listFiles()?.forEach { it.delete() }
+    }
+
+    /** Файл модели Whisper для варианта (WHISPER_*); null для остальных моделей. */
+    fun whisperFile(model: TranscriberModel): File? =
+        ModelFiles.whisperFiles[model]?.let { File(whisperDir, it.name) }
+
+    fun whisperReady(model: TranscriberModel): Boolean =
+        whisperFile(model)?.let { it.isFile && it.length() > 0 } ?: false
+
+    fun whisperSize(model: TranscriberModel): Long =
+        whisperFile(model)?.takeIf { it.isFile }?.length() ?: 0L
+
+    fun deleteWhisper(model: TranscriberModel) {
+        val f = ModelFiles.whisperFiles[model] ?: return
+        File(whisperDir, f.name).delete()
+        File(whisperDir, f.name + ".part").delete()
+        File(whisperDir, f.name + ".tmp").delete()
+    }
+
+    @Synchronized
+    fun ensureWhisper(model: TranscriberModel, status: (String) -> Unit, progress: (Float) -> Unit = {}) {
+        val rf = ModelFiles.whisperFiles[model] ?: throw RuntimeException("Неизвестная модель Whisper: ${model.name}")
+        downloadMissing(listOf(rf), whisperDir, listOf(ModelFiles.WHISPER_URL), model.title, status, progress)
     }
 
     @Synchronized

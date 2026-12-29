@@ -156,4 +156,130 @@ class FeaturesJvmTest {
         val emptyUrl = runCatching { AiSummary.summarize(AiConfig(provider = "server", serverUrl = ""), "т") }.exceptionOrNull()
         assertTrue(emptyUrl?.message?.contains("не указан адрес") == true)
     }
+
+    private fun jsonResponse(ex: com.sun.net.httpserver.HttpExchange, code: Int, body: String) {
+        val bytes = body.toByteArray(Charsets.UTF_8)
+        ex.responseHeaders.add("Content-Type", "application/json; charset=utf-8")
+        ex.sendResponseHeaders(code, bytes.size.toLong())
+        ex.responseBody.use { it.write(bytes) }
+    }
+
+    @Test
+    fun aiModelCatalogsAndConnectionTest() {
+        val headersSeen = HashMap<String, String>()
+        val bodies = HashMap<String, String>()
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        val port = server.address.port
+        server.createContext("/go/v1/models") { ex ->
+            headersSeen["go_auth"] = ex.requestHeaders.getFirst("Authorization") ?: ""
+            headersSeen["go_ua"] = ex.requestHeaders.getFirst("User-Agent") ?: ""
+            jsonResponse(
+                ex, 200,
+                """{"data":[
+                  {"id":"qwen3.8-flash","capabilities":{"reasoning":{"effort":["low","high"]}}},
+                  {"id":"kimi-k3","capabilities":{"reasoning":{"effort":{"values":["low","max"]}}}},
+                  {"id":"other-model"}]}""",
+            )
+        }
+        server.createContext("/go/openai/v1/chat/completions") { ex ->
+            headersSeen["go_session"] = ex.requestHeaders.getFirst("x-opencode-session") ?: ""
+            bodies["go_chat"] = ex.requestBody.readBytes().toString(Charsets.UTF_8)
+            jsonResponse(ex, 200, """{"choices":[{"message":{"role":"assistant","content":"{\"ok\":true}"}}]}""")
+        }
+        server.createContext("/kimi-global/models") { ex ->
+            headersSeen["kimi_auth"] = ex.requestHeaders.getFirst("Authorization") ?: ""
+            jsonResponse(
+                ex, 200,
+                """{"data":[{"id":"k3-256k"},{"id":"unknown-model"},{"id":"kimi-for-coding"},{"id":"k3-256k"}]}""",
+            )
+        }
+        server.createContext("/kimi-global/chat/completions") { ex ->
+            bodies["kimi_chat"] = ex.requestBody.readBytes().toString(Charsets.UTF_8)
+            jsonResponse(ex, 200, """{"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"{\"ok\":true}"}}]}""")
+        }
+        server.createContext("/v1/models") { ex ->
+            jsonResponse(ex, 200, """{"object":"list","data":[{"id":"stub-model"},{"id":"llama3"}]}""")
+        }
+        server.createContext("/v1/chat/completions") { ex ->
+            bodies["srv_chat"] = ex.requestBody.readBytes().toString(Charsets.UTF_8)
+            jsonResponse(ex, 200, """{"choices":[{"message":{"role":"assistant","content":"ok"}}]}""")
+        }
+        server.createContext("/bad/go/v1/models") { ex -> jsonResponse(ex, 401, """{"error":{"message":"bad key"}}""") }
+        server.createContext("/nomodels/v1/models") { ex -> jsonResponse(ex, 404, """{"error":"not found"}""") }
+        server.start()
+        val ep = AiSummary.Endpoints(
+            goChat = "http://127.0.0.1:$port/go/openai/v1/chat/completions",
+            goModels = "http://127.0.0.1:$port/go/v1/models",
+            kimi = mapOf(
+                "global" to "http://127.0.0.1:$port/kimi-global",
+                "mainland-cn" to "http://127.0.0.1:$port/kimi-cn",
+            ),
+        )
+        try {
+            val goCatalog = AiSummary.fetchGoCatalog("test-go-key", 10_000, ep)
+            assertEquals(listOf("qwen3.8-flash", "kimi-k3", "other-model"), goCatalog.map { it.id })
+            assertEquals(listOf("low", "high"), goCatalog[0].efforts)
+            assertEquals(listOf("low", "max"), goCatalog[1].efforts)
+            assertEquals("Bearer test-go-key", headersSeen["go_auth"])
+            assertTrue(headersSeen["go_ua"]!!.startsWith("Transcriber-Android/"))
+
+            val kimiModels = AiSummary.fetchKimiModels("kimi-key-1234567890", "global", 10_000, ep)
+            assertEquals(listOf("k3-256k", "kimi-for-coding"), kimiModels.map { it.id })
+            assertEquals("Bearer kimi-key-1234567890", headersSeen["kimi_auth"])
+
+            val srvModels = AiSummary.fetchServerModels("http://127.0.0.1:$port", "")
+            assertEquals(listOf("stub-model", "llama3"), srvModels.map { it.id })
+            assertEquals(
+                listOf("qwen2.5:7b"),
+                AiSummary.parseServerModels("""{"models":[{"name":"qwen2.5:7b"}]}""").map { it.id },
+            )
+            assertTrue(AiSummary.parseGoCatalog("not json").isEmpty())
+
+            val goTest = AiSummary.testConnection(
+                AiConfig(provider = "go", goKey = "test-go-key", goModel = "qwen3.8-flash"), 10_000, ep,
+            )
+            assertTrue(goTest.message, goTest.ok)
+            assertEquals(3, goTest.models?.size)
+            assertTrue(goTest.message, goTest.message.contains("OpenCode Go") && goTest.message.contains("qwen3.8-flash"))
+            val goReq = JSONObject(bodies["go_chat"]!!)
+            assertEquals("qwen3.8-flash", goReq.getString("model"))
+            assertEquals(AiSummary.TEST_PROMPT, goReq.getJSONArray("messages").getJSONObject(0).getString("content"))
+            assertTrue(!headersSeen["go_session"].isNullOrEmpty())
+
+            val kimiTest = AiSummary.testConnection(
+                AiConfig(provider = "kimi", kimiKey = "kimi-key-1234567890", kimiRegion = "global", kimiModel = "k3-256k"),
+                10_000, ep,
+            )
+            assertTrue(kimiTest.message, kimiTest.ok)
+            assertEquals(listOf("k3-256k", "kimi-for-coding"), kimiTest.models?.map { it.id })
+            val kimiReq = JSONObject(bodies["kimi_chat"]!!)
+            assertEquals("k3-256k", kimiReq.getString("model"))
+            assertEquals("enabled", kimiReq.getJSONObject("thinking").getString("type"))
+            assertEquals(AiSummary.TEST_PROMPT, kimiReq.getJSONArray("messages").getJSONObject(0).getString("content"))
+
+            // Сервер: модель не выбрана — тест берёт первую модель из списка /v1/models.
+            val srvTest = AiSummary.testConnection(
+                AiConfig(provider = "server", serverUrl = "http://127.0.0.1:$port"), 10_000, ep,
+            )
+            assertTrue(srvTest.message, srvTest.ok)
+            assertEquals(listOf("stub-model", "llama3"), srvTest.models?.map { it.id })
+            assertEquals("stub-model", JSONObject(bodies["srv_chat"]!!).getString("model"))
+            assertTrue(srvTest.message, srvTest.message.contains("stub-model"))
+
+            val badKey = runCatching {
+                AiSummary.fetchGoCatalog("x", 10_000, ep.copy(goModels = "http://127.0.0.1:$port/bad/go/v1/models"))
+            }.exceptionOrNull()
+            assertTrue("$badKey", badKey?.message?.contains("не принят каталогом (401)") == true)
+            val noModels = runCatching { AiSummary.fetchServerModels("http://127.0.0.1:$port/nomodels", "") }.exceptionOrNull()
+            assertTrue("$noModels", noModels?.message?.contains("HTTP 404") == true && noModels.message!!.contains("вручную"))
+            val badKimi = runCatching { AiSummary.fetchKimiModels("short", "global", 10_000, ep) }.exceptionOrNull()
+            assertTrue("$badKimi", badKimi?.message?.contains("некорректен") == true)
+
+            assertEquals("http://127.0.0.1:11434/v1/models", AiSummary.normalizeServerModelsUrl("http://127.0.0.1:11434"))
+            assertEquals("https://x/y/models", AiSummary.normalizeServerModelsUrl("https://x/y/chat/completions"))
+            assertEquals("https://x/v1/models", AiSummary.normalizeServerModelsUrl("https://x/v1"))
+        } finally {
+            server.stop(0)
+        }
+    }
 }

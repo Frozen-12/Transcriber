@@ -6,4 +6,5 @@ local.properties
 .idea/
 rust/target/
 rust/Cargo.lock
+whisper/.work/
 *.apk

@@ -36,6 +36,8 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CheckboxDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.OutlinedButton
@@ -296,6 +298,10 @@ private fun ModelCard(vm: AppViewModel, state: UiState) {
             val subtitle = when (m) {
                 TranscriberModel.GIGAAM -> "Лучшая для русского языка и английского · процессор · ~240 МБ"
                 TranscriberModel.TINYASR -> "Лёгкая · процессор · ~45 МБ · русский, английский, украинский"
+                TranscriberModel.WHISPER_TINY -> "Whisper (whisper.cpp) · процессор · ~32 МБ · ~99 языков · быстро"
+                TranscriberModel.WHISPER_BASE -> "Whisper (whisper.cpp) · процессор · ~60 МБ · ~99 языков"
+                TranscriberModel.WHISPER_SMALL -> "Whisper (whisper.cpp) · процессор · ~190 МБ · ~99 языков"
+                TranscriberModel.WHISPER_TURBO -> "Whisper (whisper.cpp) · процессор · ~574 МБ (Q5_0) · лучшее качество Whisper, медленно"
             }
             ChoiceRow(
                 selected = state.model == m,
@@ -324,10 +330,13 @@ private fun LanguageCard(vm: AppViewModel, state: UiState) {
         }
         Spacer(Modifier.height(8.dp))
         Text(
-            if (state.model == TranscriberModel.GIGAAM) {
-                "GigaAM-v4 понимает русскую и английскую речь — выбор языка на неё не влияет."
-            } else {
-                "TinyASR: «Авто» определяет язык речи (русский, английский, украинский)."
+            when {
+                state.model == TranscriberModel.GIGAAM ->
+                    "GigaAM-v4 понимает русскую и английскую речь — выбор языка на неё не влияет."
+                state.model.isWhisper ->
+                    "Whisper понимает ~99 языков; «Авто» определяет язык записи. Для русского и английского язык можно указать явно."
+                else ->
+                    "TinyASR: «Авто» определяет язык речи (русский, английский, украинский)."
             },
             color = Palette.muted,
             fontSize = 12.sp,
@@ -997,6 +1006,121 @@ private fun AiField(
 }
 
 @Composable
+private fun AiModelField(
+    label: String,
+    value: String,
+    onChange: (String) -> Unit,
+    options: List<String>,
+    placeholder: String? = null,
+) {
+    var expanded by remember { mutableStateOf(false) }
+    Box(Modifier.fillMaxWidth()) {
+        OutlinedTextField(
+            value = value,
+            onValueChange = onChange,
+            label = { Text(label, fontSize = 12.sp) },
+            placeholder = placeholder?.let { { Text(it, color = Palette.field, fontSize = 13.sp) } },
+            singleLine = true,
+            trailingIcon = {
+                TextButton(
+                    onClick = { expanded = true },
+                    contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp),
+                ) {
+                    Text("▾", color = Palette.accent2, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+                }
+            },
+            modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp),
+            textStyle = TextStyle(color = Palette.fg, fontSize = 14.sp),
+            colors = aiFieldColors(),
+        )
+        DropdownMenu(
+            expanded = expanded,
+            onDismissRequest = { expanded = false },
+            modifier = Modifier.heightIn(max = 320.dp),
+            containerColor = Palette.panel2,
+        ) {
+            if (options.isEmpty()) {
+                DropdownMenuItem(
+                    text = { Text("Список пуст — нажмите «Список моделей»", color = Palette.muted, fontSize = 12.sp) },
+                    onClick = { expanded = false },
+                )
+            } else {
+                options.forEach { opt ->
+                    DropdownMenuItem(
+                        text = {
+                            Text(
+                                opt,
+                                color = if (opt == value) Palette.accent2 else Palette.fg,
+                                fontSize = 13.sp,
+                                fontWeight = if (opt == value) FontWeight.SemiBold else FontWeight.Normal,
+                            )
+                        },
+                        onClick = {
+                            onChange(opt)
+                            expanded = false
+                        },
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AiActions(vm: AppViewModel, state: UiState) {
+    val busy = state.aiBusy != null
+    Row(
+        Modifier.fillMaxWidth().padding(top = 2.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        OutlinedButton(
+            onClick = { vm.refreshAiModels() },
+            enabled = !busy,
+            modifier = Modifier.weight(1f),
+            shape = RoundedCornerShape(8.dp),
+            border = BorderStroke(1.dp, Palette.border),
+            colors = ButtonDefaults.outlinedButtonColors(contentColor = Palette.fg, disabledContentColor = Palette.muted),
+            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 8.dp),
+        ) {
+            Text("Список моделей", fontSize = 12.sp, maxLines = 1)
+        }
+        Button(
+            onClick = { vm.testAiConnection() },
+            enabled = !busy,
+            modifier = Modifier.weight(1f),
+            shape = RoundedCornerShape(8.dp),
+            colors = ButtonDefaults.buttonColors(
+                containerColor = Palette.accent,
+                contentColor = Color.White,
+                disabledContainerColor = Palette.panel2,
+                disabledContentColor = Palette.muted,
+            ),
+            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 8.dp),
+        ) {
+            Text(if (state.aiBusy == "test") "Проверка…" else "Проверить связь", fontSize = 12.sp, maxLines = 1)
+        }
+    }
+    if (busy) {
+        Spacer(Modifier.height(6.dp))
+        LinearProgressIndicator(
+            modifier = Modifier.fillMaxWidth().height(3.dp).clip(RoundedCornerShape(2.dp)),
+            color = Palette.accent,
+            trackColor = Palette.panel2,
+        )
+    }
+    val msg = state.aiStatus
+    if (msg != null) {
+        Spacer(Modifier.height(6.dp))
+        Text(
+            (if (state.aiStatusOk) "✓ " else "✗ ") + msg,
+            color = if (state.aiStatusOk) Palette.green else Palette.yellow,
+            fontSize = 12.sp,
+            lineHeight = 16.sp,
+        )
+    }
+}
+
+@Composable
 private fun AiSettingsCard(vm: AppViewModel, state: UiState) {
     SectionCard("ИИ-саммари (конспект)") {
         CheckRow("после распознавания делать саммари нейросетью", state.aiEnabled) { vm.setAiEnabled(it) }
@@ -1015,9 +1139,15 @@ private fun AiSettingsCard(vm: AppViewModel, state: UiState) {
                         ChipButton(label, state.aiKimiRegion == v, Modifier.weight(1f)) { vm.setAiKimiRegion(v) }
                     }
                 }
-                AiField("Модель", state.aiKimiModel, { vm.setAiKimiModel(it) }, placeholder = "k3-256k")
+                AiModelField(
+                    "Модель", state.aiKimiModel, { vm.setAiKimiModel(it) },
+                    state.aiKimiModels, placeholder = "k3-256k",
+                )
+                AiActions(vm, state)
+                Spacer(Modifier.height(6.dp))
                 Text(
-                    "Ключ — из Kimi Code Console. Модели: " + AiSummary.KIMI_MODELS.joinToString(", ") + ".",
+                    "Ключ — из Kimi Code Console. Раскрывающийся список (▾) — модели Kimi; «Список моделей» запрашивает каталог /models, " +
+                        "«Проверить связь» отправляет минимальный тестовый запрос выбранной модели.",
                     color = Palette.muted, fontSize = 11.sp, lineHeight = 15.sp,
                 )
             }
@@ -1026,27 +1156,36 @@ private fun AiSettingsCard(vm: AppViewModel, state: UiState) {
                     "Адрес сервера", state.aiServerUrl, { vm.setAiServerUrl(it) },
                     placeholder = "http://192.168.1.10:11434",
                 )
-                AiField(
+                AiModelField(
                     "Модель", state.aiServerModel, { vm.setAiServerModel(it) },
-                    placeholder = "например, qwen2.5 или gpt-4o-mini",
+                    state.aiServerModels, placeholder = "нажмите «Список моделей» или введите вручную",
                 )
                 AiField("Ключ (если нужен)", state.aiServerKey, { vm.setAiServerKey(it) }, secret = true)
+                AiActions(vm, state)
+                Spacer(Modifier.height(6.dp))
                 Text(
                     "Любой OpenAI-совместимый сервер: Ollama (http://IP:11434), LM Studio, OpenCode-сервер и т.п. " +
-                        "Адрес можно указать полностью — до /v1/chat/completions.",
+                        "Адрес можно указать полностью — до /v1/chat/completions. «Список моделей» запрашивает /v1/models " +
+                        "и заполняет раскрывающийся список (▾), «Проверить связь» шлёт тестовый запрос.",
                     color = Palette.muted, fontSize = 11.sp, lineHeight = 15.sp,
                 )
             }
             else -> {
                 AiField("API-ключ OpenCode Go", state.aiGoKey, { vm.setAiGoKey(it) }, secret = true)
-                AiField("Модель", state.aiGoModel, { vm.setAiGoModel(it) }, placeholder = "qwen3.8-flash")
+                AiModelField(
+                    "Модель", state.aiGoModel, { vm.setAiGoModel(it) },
+                    state.aiGoModels, placeholder = "qwen3.8-flash",
+                )
                 AiField(
                     "Уровень рассуждения (необязательно)", state.aiGoEffort, { vm.setAiGoEffort(it) },
                     placeholder = "например, xhigh",
                 )
+                AiActions(vm, state)
+                Spacer(Modifier.height(6.dp))
                 Text(
                     "Ключ — в opencode.ai/console (раздел Go → API key). Запросы идут напрямую через API, OpenCode CLI не нужен. " +
-                        "Модели: " + AiSummary.GO_MODELS_DEFAULT.joinToString(", ") + ".",
+                        "«Список моделей» загружает актуальный каталог из API в раскрывающийся список (▾), " +
+                        "«Проверить связь» отправляет минимальный тестовый запрос выбранной модели.",
                     color = Palette.muted, fontSize = 11.sp, lineHeight = 15.sp,
                 )
             }
@@ -1068,6 +1207,27 @@ private fun AiSettingsCard(vm: AppViewModel, state: UiState) {
             "Ответ сохраняется в <имя>.ai.txt в «Загрузки/Transcriber» и открывается на экране результата вкладкой «Саммари». " +
                 "В сеть уходит только распознанный текст — и только если саммари включено. Ключи хранятся в приватных настройках приложения на устройстве.",
             color = Palette.muted, fontSize = 11.sp, lineHeight = 15.sp,
+        )
+    }
+}
+
+@Composable
+private fun WhisperPromptCard(vm: AppViewModel, state: UiState) {
+    SectionCard("Whisper: подсказка распознавания") {
+        Text(
+            "Термины и имена, которые Whisper должен писать именно так (через запятую). Поле можно оставить пустым. " +
+                "GigaAM-v4 и TinyASR подсказку не используют.",
+            color = Palette.muted, fontSize = 11.sp, lineHeight = 15.sp,
+        )
+        Spacer(Modifier.height(6.dp))
+        OutlinedTextField(
+            value = state.whisperPrompt,
+            onValueChange = { vm.setWhisperPrompt(it) },
+            modifier = Modifier.fillMaxWidth(),
+            minLines = 3,
+            maxLines = 10,
+            textStyle = TextStyle(color = Palette.fg, fontSize = 13.sp, lineHeight = 18.sp),
+            colors = aiFieldColors(),
         )
     }
 }
@@ -1150,8 +1310,9 @@ private fun SettingsScreen(vm: AppViewModel, state: UiState) {
                 }
             }
             AiSettingsCard(vm, state)
+            WhisperPromptCard(vm, state)
             SectionCard("О программе") {
-                Text("Транскрибатор для Android · версия 1.1.0", color = Palette.fg, fontSize = 13.sp)
+                Text("Транскрибатор для Android · версия 1.2.0", color = Palette.fg, fontSize = 13.sp)
                 Spacer(Modifier.height(6.dp))
                 Text(
                     "Распознавание идёт локально на устройстве: аудио и видео никуда не отправляются " +
@@ -1159,6 +1320,7 @@ private fun SettingsScreen(vm: AppViewModel, state: UiState) {
                         "GigaAM-v4 — SaluteDevices / ai-sage (MIT), ONNX-экспорт istupakov/gigaam-v4-onnx " +
                         "(RNN-T E2E INT8 + Silero VAD).\n" +
                         "TinyASR — Telegram Messenger / dkaraush (GPL-3.0), libtinyasr.so.\n" +
+                        "Whisper — OpenAI (MIT), движок whisper.cpp (MIT), libwhisperwrap.so; модели ggml от ggerganov/whisper.cpp.\n" +
                         "Silero VAD — MIT.",
                     color = Palette.muted,
                     fontSize = 12.sp,

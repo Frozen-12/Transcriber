@@ -30,10 +30,17 @@ data class AiConfig(
         }
 }
 
+/** Модель, доступная у провайдера (для раскрывающегося списка). */
+data class AiModelInfo(val id: String, val efforts: List<String> = emptyList())
+
+/** Результат проверки подключения: удалось ли получить ответ модели и (если удалось) список моделей. */
+data class AiTestResult(val ok: Boolean, val message: String, val models: List<AiModelInfo>? = null)
+
 /**
  * Запрос саммари к нейросети — те же провайдеры и контракты, что в настольной версии:
  * OpenCode Go (API-ключ, opencode.ai), Kimi Code API (api.kimi.ai / api.kimi.com) и
  * произвольный OpenAI-совместимый сервер (Ollama, LM Studio, OpenCode server и т.п.).
+ * Плюс получение списков доступных моделей (/models, каталог Go) и проверка подключения.
  */
 object AiSummary {
     const val DEFAULT_AI_PROMPT = "Сделай структурированный конспект: основные тезисы, принятые решения, " +
@@ -41,7 +48,9 @@ object AiSummary {
         "разделители \"*\", \"|\", \"#\". Используй простые текстовые подзаголовки " +
         "с двоеточием, без ## и ###."
 
-    const val GO_URL = "https://opencode.ai/inference/go/openai/v1/chat/completions"
+    const val GO_BASE = "https://opencode.ai/inference/go"
+    const val GO_API_URL = "$GO_BASE/openai/v1/chat/completions"
+    const val GO_MODELS_URL = "$GO_BASE/v1/models"
     private const val GO_UA = "Transcriber-Android/1.0 (+https://github.com/Frozen-12/Transcriber)"
     val GO_MODELS_DEFAULT = listOf(
         "qwen3.8-flash", "deepseek-v4.1-flash", "glm-5.3-flash", "kimi-k3", "kimi-k2.7-code",
@@ -55,20 +64,249 @@ object AiSummary {
         "mainland-cn" to "https://api.kimi.com/coding/v1",
     )
 
+    /** Тестовый запрос для проверки подключения (как «Проверить связь» в настольной версии). */
+    internal const val TEST_PROMPT = "Ответь ровно: {\"ok\":true}"
+
+    /** Адреса API; вынесены в параметр, чтобы тесты могли подставить локальный HTTP-сервер. */
+    internal data class Endpoints(
+        val goChat: String = GO_API_URL,
+        val goModels: String = GO_MODELS_URL,
+        val kimi: Map<String, String> = KIMI_ENDPOINTS,
+    )
+
     /** Отправить текст на саммари; вернуть ответ модели. Ошибка — RuntimeException с понятной причиной. */
-    fun summarize(cfg: AiConfig, transcript: String, timeoutMs: Int = 900_000): String {
+    fun summarize(cfg: AiConfig, transcript: String, timeoutMs: Int = 900_000): String =
+        summarize(cfg, transcript, timeoutMs, Endpoints())
+
+    internal fun summarize(cfg: AiConfig, transcript: String, timeoutMs: Int, ep: Endpoints): String {
         val prompt = cfg.prompt.trim().ifEmpty { DEFAULT_AI_PROMPT }
-        val body = if (prompt.isNotEmpty()) prompt + "\n\n" + transcript else transcript
+        return chat(cfg, prompt, transcript, timeoutMs, ep)
+    }
+
+    private fun chat(cfg: AiConfig, prompt: String, transcript: String, timeoutMs: Int, ep: Endpoints): String {
+        val body = when {
+            prompt.isEmpty() -> transcript
+            transcript.isEmpty() -> prompt
+            else -> prompt + "\n\n" + transcript
+        }
         return when (cfg.provider) {
-            "kimi" -> kimi(cfg, body, timeoutMs)
-            "server" -> server(cfg, body, timeoutMs)
-            else -> go(cfg, body, timeoutMs)
+            "kimi" -> kimi(cfg, body, timeoutMs, ep)
+            "server" -> server(cfg, body, timeoutMs, ep)
+            else -> go(cfg, body, timeoutMs, ep)
+        }
+    }
+
+    // ---------- Списки моделей ----------
+
+    /**
+     * Каталог моделей OpenCode Go (с уровнями рассуждения). Ключ необязателен для самого каталога,
+     * но с ключом сервис может показать доступные по подписке модели.
+     */
+    fun fetchGoCatalog(key: String, timeoutMs: Int = 45_000): List<AiModelInfo> =
+        fetchGoCatalog(key, timeoutMs, Endpoints())
+
+    internal fun fetchGoCatalog(key: String, timeoutMs: Int, ep: Endpoints): List<AiModelInfo> {
+        val headers = HashMap<String, String>()
+        headers["User-Agent"] = GO_UA
+        headers["Accept"] = "application/json"
+        if (key.isNotBlank()) headers["Authorization"] = "Bearer ${key.trim()}"
+        val (code, text) = get(ep.goModels, headers, timeoutMs)
+        if (code == 401 || code == 403) throw RuntimeException("ключ OpenCode Go не принят каталогом ($code)")
+        if (code !in 200..299) throw RuntimeException("каталог моделей недоступен ($code)")
+        val list = parseGoCatalog(text)
+        return list.ifEmpty { GO_MODELS_DEFAULT.map { AiModelInfo(it) } }
+    }
+
+    internal fun parseGoCatalog(text: String): List<AiModelInfo> {
+        val root = try {
+            JSONObject(text)
+        } catch (_: Exception) {
+            return emptyList()
+        }
+        val items: JSONArray = when (val data = root.opt("data")) {
+            is JSONArray -> data
+            is JSONObject -> data.optJSONArray("data") ?: JSONArray()
+            else -> JSONArray()
+        }
+        val out = ArrayList<AiModelInfo>()
+        val seen = HashSet<String>()
+        for (i in 0 until items.length()) {
+            val m = items.optJSONObject(i) ?: continue
+            val id = m.optString("id", "").trim()
+            if (id.isEmpty() || !seen.add(id)) continue
+            val efforts = ArrayList<String>()
+            val eff = m.optJSONObject("capabilities")?.optJSONObject("reasoning")?.opt("effort")
+            if (eff is JSONArray) {
+                for (j in 0 until eff.length()) {
+                    val v = eff.optString(j, "").trim()
+                    if (v.isNotEmpty()) efforts.add(v)
+                }
+            } else if (eff is JSONObject) {
+                val vals = eff.optJSONArray("values") ?: eff.optJSONArray("levels")
+                if (vals != null) {
+                    for (j in 0 until vals.length()) {
+                        val v = vals.optString(j, "").trim()
+                        if (v.isNotEmpty()) efforts.add(v)
+                    }
+                }
+            }
+            out.add(AiModelInfo(id, efforts))
+        }
+        return out
+    }
+
+    /** Каталог моделей Kimi Code API (GET /models, только известные клиенту модели). */
+    fun fetchKimiModels(key: String, region: String, timeoutMs: Int = 30_000): List<AiModelInfo> =
+        fetchKimiModels(key, region, timeoutMs, Endpoints())
+
+    internal fun fetchKimiModels(key0: String, region0: String, timeoutMs: Int, ep: Endpoints): List<AiModelInfo> {
+        val key = key0.trim()
+        if (!validKimiKey(key)) {
+            throw RuntimeException("ключ Kimi не задан или некорректен (Настройки → ИИ-саммари)")
+        }
+        val region = region0.trim().ifEmpty { "global" }
+        val base = ep.kimi[region] ?: throw RuntimeException("неизвестный регион Kimi API: $region")
+        val headers = mapOf(
+            "Authorization" to "Bearer $key",
+            "User-Agent" to "Kimi-Code-API-Integration",
+            "Accept" to "application/json",
+        )
+        val (code, text) = get("$base/models", headers, timeoutMs)
+        if (code !in 200..299) throw kimiHttpError(code)
+        val list = parseKimiModels(text)
+        if (list.isEmpty()) throw RuntimeException("сервис Kimi не вернул доступных моделей")
+        return list
+    }
+
+    internal fun parseKimiModels(text: String): List<AiModelInfo> {
+        val root = try {
+            JSONObject(text)
+        } catch (_: Exception) {
+            return emptyList()
+        }
+        val data = root.optJSONArray("data") ?: return emptyList()
+        val out = ArrayList<AiModelInfo>()
+        val seen = HashSet<String>()
+        for (i in 0 until data.length()) {
+            val m = data.optJSONObject(i) ?: continue
+            val id = m.optString("id", "").trim()
+            if (id in KIMI_MODELS && seen.add(id)) out.add(AiModelInfo(id))
+        }
+        return out
+    }
+
+    /**
+     * Список моделей OpenAI-совместимого сервера: GET <база>/v1/models (или <указанный путь>/models).
+     * Понимает формат OpenAI ({data:[{id}]}) и Ollama ({models:[{name}]}).
+     */
+    fun fetchServerModels(url: String, key: String, timeoutMs: Int = 25_000): List<AiModelInfo> {
+        val modelsUrl = normalizeServerModelsUrl(url)
+        val headers = HashMap<String, String>()
+        headers["Accept"] = "application/json"
+        headers["User-Agent"] = "Transcriber-Android/1.0"
+        if (key.isNotBlank()) headers["Authorization"] = "Bearer ${key.trim()}"
+        val (code, text) = get(modelsUrl, headers, timeoutMs)
+        if (code !in 200..299) {
+            val hint = if (code == 404) " — сервер не поддерживает /v1/models, введите модель вручную" else ""
+            val msg = parseErrorMessage(text)
+            throw RuntimeException("сервер не вернул список моделей (HTTP $code)$hint" + if (msg.isNotEmpty()) ": $msg" else "")
+        }
+        val list = parseServerModels(text)
+        if (list.isEmpty()) throw RuntimeException("сервер вернул пустой список моделей — введите модель вручную")
+        return list
+    }
+
+    internal fun parseServerModels(text: String): List<AiModelInfo> {
+        val out = ArrayList<AiModelInfo>()
+        val seen = HashSet<String>()
+        fun add(id: String) {
+            val v = id.trim()
+            if (v.isNotEmpty() && seen.add(v)) out.add(AiModelInfo(v))
+        }
+        val root = try {
+            JSONObject(text)
+        } catch (_: Exception) {
+            return emptyList()
+        }
+        val data = root.optJSONArray("data")
+        if (data != null) {
+            for (i in 0 until data.length()) {
+                val m = data.optJSONObject(i)
+                if (m != null) add(m.optString("id", "")) else add(data.optString(i, ""))
+            }
+        }
+        if (out.isEmpty()) {
+            val models = root.optJSONArray("models")
+            if (models != null) {
+                for (i in 0 until models.length()) {
+                    val m = models.optJSONObject(i) ?: continue
+                    add(m.optString("id", "").ifEmpty { m.optString("name", "") })
+                }
+            }
+        }
+        return out
+    }
+
+    /** Запросить список моделей у выбранного провайдера (с учётом его настроек). */
+    fun fetchProviderModels(cfg: AiConfig): List<AiModelInfo> = fetchProviderModels(cfg, Endpoints())
+
+    internal fun fetchProviderModels(cfg: AiConfig, ep: Endpoints): List<AiModelInfo> = when (cfg.provider) {
+        "kimi" -> fetchKimiModels(cfg.kimiKey, cfg.kimiRegion, 30_000, ep)
+        "server" -> fetchServerModels(cfg.serverUrl, cfg.serverKey)
+        else -> fetchGoCatalog(cfg.goKey, 45_000, ep)
+    }
+
+    // ---------- Проверка подключения ----------
+
+    /**
+     * Проверить подключение к API: получить список моделей (для раскрывающегося списка) и отправить
+     * минимальный тестовый запрос выбранной модели. Возвращает человекочитаемый итог и список моделей
+     * (если его удалось получить — даже при ошибке тестового запроса).
+     */
+    fun testConnection(cfg: AiConfig, timeoutMs: Int = 120_000): AiTestResult =
+        testConnection(cfg, timeoutMs, Endpoints())
+
+    internal fun testConnection(cfg: AiConfig, timeoutMs: Int, ep: Endpoints): AiTestResult {
+        val modelsResult = runCatching { fetchProviderModels(cfg, ep) }
+        val models = modelsResult.getOrNull()
+        val modelsErr = modelsResult.exceptionOrNull()?.message
+        // Если модель сервера не выбрана, а список получен — проверяем первую доступную модель.
+        var effective = cfg
+        if (cfg.provider == "server" && cfg.serverModel.isBlank() && !models.isNullOrEmpty()) {
+            effective = cfg.copy(serverModel = models.first().id)
+        }
+        val chatErr: String? = try {
+            chat(effective, TEST_PROMPT, "", timeoutMs, ep)
+            null
+        } catch (e: Exception) {
+            (e.message ?: e.javaClass.simpleName).take(240)
+        }
+        val modelName = effectiveModel(effective)
+        return if (chatErr == null) {
+            val sb = StringBuilder("Подключение работает: ${cfg.label}, модель $modelName ответила")
+            if (models != null) sb.append(", доступно моделей: ${models.size}")
+            else if (!modelsErr.isNullOrBlank()) sb.append(". Список моделей не получен: $modelsErr")
+            AiTestResult(true, sb.toString(), models)
+        } else {
+            val sb = StringBuilder(chatErr)
+            if (models != null) sb.append(" (список моделей получен: ${models.size})")
+            AiTestResult(false, sb.toString(), models)
+        }
+    }
+
+    private fun effectiveModel(cfg: AiConfig): String = when (cfg.provider) {
+        "kimi" -> cfg.kimiModel.trim().ifEmpty { "k3-256k" }
+        "server" -> cfg.serverModel.trim().ifEmpty { "default" }
+        else -> {
+            var mid = cfg.goModel.trim().ifEmpty { "qwen3.8-flash" }
+            if (mid.contains('/')) mid = mid.substringAfter('/')
+            mid.substringBefore('#')
         }
     }
 
     // ---------- OpenCode Go ----------
 
-    private fun go(cfg: AiConfig, body: String, timeoutMs: Int): String {
+    private fun go(cfg: AiConfig, body: String, timeoutMs: Int, ep: Endpoints): String {
         val key = cfg.goKey.trim()
         if (key.isEmpty()) throw RuntimeException("ключ OpenCode Go не задан (Настройки → ИИ-саммари)")
         var mid = cfg.goModel.trim().ifEmpty { "qwen3.8-flash" }
@@ -90,7 +328,7 @@ object AiSummary {
             "User-Agent" to GO_UA,
             "x-opencode-session" to UUID.randomUUID().toString().replace("-", ""),
         )
-        val (code, text) = post(GO_URL, headers, payload, timeoutMs) { e, t -> goHttpError(e, t) }
+        val (code, text) = post(ep.goChat, headers, payload, timeoutMs) { e, t -> goHttpError(e, t) }
         if (code !in 200..299) throw goHttpError(code, text)
         val reply = parseObject(text) ?: throw RuntimeException("неожиданный ответ OpenCode Go")
         val out = extractContent(reply)
@@ -126,13 +364,13 @@ object AiSummary {
 
     // ---------- Kimi Code API ----------
 
-    private fun kimi(cfg: AiConfig, body: String, timeoutMs: Int): String {
+    private fun kimi(cfg: AiConfig, body: String, timeoutMs: Int, ep: Endpoints): String {
         val key = cfg.kimiKey.trim()
         if (!validKimiKey(key)) {
             throw RuntimeException("ключ Kimi не задан или некорректен (Настройки → ИИ-саммари)")
         }
         val region = cfg.kimiRegion.trim().ifEmpty { "global" }
-        val base = KIMI_ENDPOINTS[region] ?: throw RuntimeException("неизвестный регион Kimi API: $region")
+        val base = ep.kimi[region] ?: throw RuntimeException("неизвестный регион Kimi API: $region")
         val model = cfg.kimiModel.trim().ifEmpty { "k3-256k" }
         val payload = JSONObject()
             .put("model", model)
@@ -189,7 +427,11 @@ object AiSummary {
         return "$u/v1/chat/completions"
     }
 
-    private fun server(cfg: AiConfig, body: String, timeoutMs: Int): String {
+    /** Адрес списка моделей того же сервера: .../v1/chat/completions → .../v1/models. */
+    internal fun normalizeServerModelsUrl(raw: String): String =
+        normalizeServerUrl(raw).removeSuffix("/chat/completions") + "/models"
+
+    private fun server(cfg: AiConfig, body: String, timeoutMs: Int, ep: Endpoints): String {
         val url = normalizeServerUrl(cfg.serverUrl)
         val model = cfg.serverModel.trim().ifEmpty { "default" }
         val payload = JSONObject()
@@ -204,16 +446,21 @@ object AiSummary {
             RuntimeException("сервер ответил HTTP $e")
         }
         if (code !in 200..299) {
-            val obj = parseObject(text)
-            val msg = obj?.optJSONObject("error")?.optString("message")
-                ?: obj?.optString("message")
-                ?: text.take(160)
-            throw RuntimeException("ошибка сервера ($code): $msg")
+            val msg = parseErrorMessage(text)
+            throw RuntimeException("ошибка сервера ($code)" + if (msg.isNotEmpty()) ": $msg" else "")
         }
         val reply = parseObject(text) ?: throw RuntimeException("неожиданный ответ сервера")
         val out = extractContent(reply)
         if (out.isEmpty()) throw RuntimeException("сервер вернул пустой ответ")
         return out
+    }
+
+    private fun parseErrorMessage(text: String): String {
+        val obj = parseObject(text) ?: return text.take(160)
+        return obj.optJSONObject("error")?.optString("message")
+            ?: obj.optString("message")
+            ?: obj.optString("error")
+            ?: text.take(160)
     }
 
     // ---------- HTTP и разбор ответа ----------
@@ -242,6 +489,39 @@ object AiSummary {
             val bytes = payload.toString().toByteArray(Charsets.UTF_8)
             conn.setFixedLengthStreamingMode(bytes.size)
             conn.outputStream.use { it.write(bytes) }
+            val code = conn.responseCode
+            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+            val text = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() } ?: ""
+            if (code in 301..308) throw RuntimeException("сервер перенаправил запрос (HTTP $code) — проверьте адрес")
+            return code to text
+        } catch (e: RuntimeException) {
+            throw e
+        } catch (e: SocketTimeoutException) {
+            throw RuntimeException("сервис не ответил вовремя")
+        } catch (e: Exception) {
+            throw RuntimeException("нет связи с сервисом: " + (e.message ?: e.javaClass.simpleName).take(120))
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    private fun get(
+        url: String,
+        headers: Map<String, String>,
+        timeoutMs: Int,
+    ): Pair<Int, String> {
+        val conn = try {
+            URL(url).openConnection() as HttpURLConnection
+        } catch (e: Exception) {
+            throw RuntimeException("неверный адрес: $url")
+        }
+        try {
+            conn.requestMethod = "GET"
+            conn.connectTimeout = 30_000
+            conn.readTimeout = timeoutMs
+            conn.instanceFollowRedirects = false
+            conn.setRequestProperty("Accept", "application/json")
+            for ((k, v) in headers) conn.setRequestProperty(k, v)
             val code = conn.responseCode
             val stream = if (code in 200..299) conn.inputStream else conn.errorStream
             val text = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() } ?: ""
