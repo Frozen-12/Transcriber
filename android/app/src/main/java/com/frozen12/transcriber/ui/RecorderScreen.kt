@@ -6,58 +6,33 @@ import android.net.Uri
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.tween
-import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.indication
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.TextAutoSize
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
@@ -68,580 +43,273 @@ import com.frozen12.transcriber.recorder.LocalRecording
 import com.frozen12.transcriber.recorder.LocalRecordings
 import com.frozen12.transcriber.recorder.RecorderController
 import com.frozen12.transcriber.recorder.RecorderService
-import java.text.SimpleDateFormat
-import java.util.Date
+import java.time.Instant
+import java.time.LocalDateTime
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import java.util.Locale
 
-/**
- * Раздел «Диктофон»: большая кнопка записи, настройки живой расшифровки и крупное окно
- * с текстом, который TinyASR печатает во время записи.
- */
 @Composable
 fun RecorderScreen(vm: AppViewModel, state: UiState, modifier: Modifier = Modifier) {
     val ctx = LocalContext.current
     val rec = state.recorder
-    var renameTarget by remember { mutableStateOf<LocalRecording?>(null) }
-    var deleteTarget by remember { mutableStateOf<LocalRecording?>(null) }
-
-    val recordPermLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.RequestMultiplePermissions()
-    ) { res ->
-        if (res[Manifest.permission.RECORD_AUDIO] == true) vm.startRecording()
-        else vm.setStatus("Нужно разрешение на микрофон (Настройки Android → Приложения → Умный диктофон)")
+    var rename by remember { mutableStateOf<LocalRecording?>(null) }
+    var delete by remember { mutableStateOf<LocalRecording?>(null) }
+    var language by rememberSaveable { mutableStateOf(false) }
+    val permissions = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
+        if (ContextCompat.checkSelfPermission(ctx, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+            vm.startRecording()
+        } else vm.setStatus("Разрешите доступ к микрофону в настройках Android → Приложения → Умный диктофон.")
+    }
+    fun start() {
+        val needed = buildList {
+            add(Manifest.permission.RECORD_AUDIO)
+            if (Build.VERSION.SDK_INT >= 33) add(Manifest.permission.POST_NOTIFICATIONS)
+        }.filter { ContextCompat.checkSelfPermission(ctx, it) != PackageManager.PERMISSION_GRANTED }
+        if (needed.isEmpty()) vm.startRecording() else permissions.launch(needed.toTypedArray())
     }
 
-    fun onRecordClick() {
-        val needed = ArrayList<String>()
-        if (ContextCompat.checkSelfPermission(ctx, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
-            needed.add(Manifest.permission.RECORD_AUDIO)
-        }
-        if (Build.VERSION.SDK_INT >= 33 &&
-            ContextCompat.checkSelfPermission(ctx, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
-        ) {
-            needed.add(Manifest.permission.POST_NOTIFICATIONS)
-        }
-        if (needed.isEmpty()) vm.startRecording() else recordPermLauncher.launch(needed.toTypedArray())
+    if (rec.active || rec.starting) {
+        ActiveRecording(vm, state, modifier)
+        return
     }
-
-    Column(modifier.fillMaxSize().padding(horizontal = 16.dp)) {
-        ScreenHeader("Умный диктофон", "Запись, расшифровка и конспект — локально")
-        if (rec.active || rec.starting) {
-            Column(Modifier.weight(1f)) {
-                ActiveControlCard(vm, state)
-                Spacer(Modifier.height(12.dp))
-                LiveTranscriptPanel(rec = rec, modifier = Modifier.weight(1f))
-            }
-        } else {
-            Column(
-                Modifier.weight(1f).verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                IdleHeroCard(vm, state, ::onRecordClick)
-                if (state.status.isNotBlank() && state.status != "Готов к работе") {
-                    Text(
-                        state.status,
-                        color = Palette.muted,
-                        fontSize = 14.sp,
-                        lineHeight = 20.sp,
-                        modifier = Modifier.padding(horizontal = 4.dp),
-                    )
+    val linked = remember(state.items) { state.items.associateBy { it.uri } }
+    LazyColumn(modifier, contentPadding = PaddingValues(horizontal = 20.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        item {
+            ScreenHeader("Диктофон") {
+                TextButton(onClick = { language = true }, modifier = Modifier.heightIn(min = 48.dp),
+                    colors = ButtonDefaults.textButtonColors(containerColor = Palette.panel, contentColor = Palette.accent2)) {
+                    Icon(AppIcons.Globe, null, Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text(when (state.language) { "ru" -> "RU"; "en" -> "EN"; else -> "Авто" })
+                    Icon(AppIcons.ChevronDown, "Выбрать язык", Modifier.size(18.dp))
                 }
-                LiveTranscriptPanel(
-                    rec = rec,
-                    modifier = Modifier.fillMaxWidth().heightIn(min = 200.dp),
-                )
-                RecordingsSection(
-                    vm = vm,
-                    state = state,
-                    onRename = { renameTarget = it },
-                    onDelete = { deleteTarget = it },
-                )
-                Spacer(Modifier.height(4.dp))
             }
         }
-    }
-
-    renameTarget?.let { target ->
-        var name by remember(target.file.absolutePath) {
-            mutableStateOf(target.name.removeSuffix(".wav"))
+        item { RecordButton(state, ::start) }
+        item {
+            SectionCard(inset = 6.dp) {
+                val ready = state.modelReady[TranscriberModel.TINYASR] == true
+                SwitchRow(AppIcons.Levels, "Живая расшифровка",
+                    if (ready || !state.liveTranscriptEnabled) "Текст во время записи" else "При старте загрузится TinyASR · 45 МБ",
+                    state.liveTranscriptEnabled, onChange = vm::setLiveTranscriptEnabled)
+                HorizontalDivider(Modifier.padding(start = 52.dp), color = Palette.border)
+                SwitchRow(AppIcons.Document, "Автообработка",
+                    if (state.autoProcessRecording) "Распознать после остановки" else "Запуск вручную в «Файлах»",
+                    state.autoProcessRecording, tint = Palette.green, onChange = vm::setAutoProcessRecording)
+            }
         }
+        if (state.status.isNotBlank() && state.status != "Готов к работе" && state.status != "Обработка завершена") {
+            item { StatusLine(state.status) }
+        }
+        item {
+            Row(Modifier.fillMaxWidth().padding(top = 16.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                SectionLabel("Мои записи", Modifier.weight(1f))
+                if (state.recordings.isNotEmpty()) {
+                    Text("${state.recordings.size}  ·  %.1f МБ".format(state.recordings.sumOf { it.sizeBytes } / 1e6),
+                        style = MaterialTheme.typography.bodySmall, color = Palette.muted)
+                }
+            }
+        }
+        if (state.recordings.isEmpty()) {
+            item {
+                SectionCard {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        IconTile(AppIcons.Library, Palette.accent2)
+                        Text("После остановки запись появится здесь.", Modifier.padding(start = 12.dp),
+                            color = Palette.muted, style = MaterialTheme.typography.bodyMedium)
+                    }
+                }
+            }
+        }
+        items(state.recordings, key = { it.file.absolutePath }) { recording ->
+            RecordingCard(vm, state, recording, linked[Uri.fromFile(recording.file)],
+                onRename = { rename = recording }, onDelete = { delete = recording })
+        }
+    }
+    if (language) LanguageSheet(vm, state) { language = false }
+    rename?.let { target ->
+        var name by rememberSaveable(target.name) { mutableStateOf(target.name.removeSuffix(".wav")) }
         val valid = LocalRecordings.sanitizeStem(name).isNotEmpty()
         AlertDialog(
-            onDismissRequest = { renameTarget = null },
-            containerColor = Palette.panel,
-            title = { Text("Переименовать запись", color = Palette.fg, fontSize = 20.sp, fontWeight = FontWeight.SemiBold) },
+            onDismissRequest = { rename = null },
+            title = { Text("Переименовать запись") },
             text = {
-                Column {
-                    OutlinedTextField(
-                        value = name,
-                        onValueChange = { name = it },
-                        singleLine = true,
-                        label = { Text("Новое имя (без .wav)", fontSize = 13.sp) },
-                        modifier = Modifier.fillMaxWidth(),
-                        textStyle = TextStyle(color = Palette.fg, fontSize = 16.sp),
-                        shape = RoundedCornerShape(14.dp),
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedBorderColor = Palette.accent,
-                            unfocusedBorderColor = Palette.field,
-                            focusedTextColor = Palette.fg,
-                            unfocusedTextColor = Palette.fg,
-                            cursorColor = Palette.accent,
-                            focusedLabelColor = Palette.accent2,
-                            unfocusedLabelColor = Palette.muted,
-                            focusedContainerColor = Palette.panel2,
-                            unfocusedContainerColor = Palette.panel2,
-                        ),
-                    )
-                    Spacer(Modifier.height(8.dp))
-                    Text(
-                        "Расширение .wav добавится автоматически. Копия в «Загрузки/Transcriber» тоже переименуется.",
-                        color = Palette.muted, fontSize = 13.sp, lineHeight = 18.sp,
-                    )
-                }
+                OutlinedTextField(value = name, onValueChange = { name = it }, singleLine = true,
+                    label = { Text("Новое имя") }, isError = !valid,
+                    supportingText = { Text(if (valid) "Копия в «Загрузки/Transcriber» тоже сменит имя. Расширение .wav добавится автоматически." else "Введите имя записи.") })
             },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        vm.renameRecording(target, name)
-                        renameTarget = null
-                    },
-                    enabled = valid,
-                ) {
-                    Text(
-                        "Переименовать",
-                        color = if (valid) Palette.accent2 else Palette.field,
-                        fontSize = 15.sp, fontWeight = FontWeight.SemiBold,
-                    )
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { renameTarget = null }) {
-                    Text("Отмена", color = Palette.muted, fontSize = 15.sp)
-                }
-            },
+            confirmButton = { TextButton({ vm.renameRecording(target, name); rename = null }, enabled = valid) { Text("Переименовать") } },
+            dismissButton = { TextButton({ rename = null }) { Text("Отмена") } },
         )
     }
-
-    deleteTarget?.let { target ->
-        AlertDialog(
-            onDismissRequest = { deleteTarget = null },
-            containerColor = Palette.panel,
-            title = { Text("Удалить запись?", color = Palette.fg, fontSize = 20.sp, fontWeight = FontWeight.SemiBold) },
-            text = {
-                Text(
-                    "Файл «${target.name}» будет удалён с устройства, включая копию в «Загрузки/Transcriber». " +
-                        "Связанные элементы очереди тоже исчезнут. Действие нельзя отменить.",
-                    color = Palette.muted, fontSize = 15.sp, lineHeight = 22.sp,
-                )
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        vm.deleteRecording(target)
-                        deleteTarget = null
-                    },
-                ) {
-                    Text("Удалить", color = Palette.red, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { deleteTarget = null }) {
-                    Text("Отмена", color = Palette.muted, fontSize = 15.sp)
-                }
-            },
-        )
+    delete?.let { target ->
+        ConfirmRemoval("Удалить запись?", "Файл «${target.name}», его копия в «Загрузки/Transcriber» и связанные элементы очереди будут удалены. Это действие нельзя отменить.",
+            onDismiss = { delete = null }, onConfirm = { vm.deleteRecording(target); delete = null })
     }
 }
 
 @Composable
-private fun IdleHeroCard(vm: AppViewModel, state: UiState, onStart: () -> Unit) {
-    // Запись доступна и во время обработки очереди; блокирует её только загрузка модели.
-    val canRecord = !state.downloading
-    Surface(
-        color = Palette.panel,
-        shape = RoundedCornerShape(26.dp),
-        border = BorderStroke(1.dp, Palette.border),
-        modifier = Modifier.fillMaxWidth(),
-    ) {
-        Column(
-            Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-        ) {
-            Box(
-                Modifier
-                    .size(116.dp)
-                    .clip(CircleShape)
-                    .background(if (canRecord) Palette.record.copy(alpha = 0.14f) else Palette.panel2),
-                contentAlignment = Alignment.Center,
-            ) {
-                Box(
-                    Modifier
-                        .size(96.dp)
-                        .clip(CircleShape)
-                        .background(
-                            Brush.verticalGradient(
-                                listOf(
-                                    if (canRecord) Palette.record else Palette.panel3,
-                                    if (canRecord) Palette.recordDark else Palette.panel3,
-                                )
-                            )
-                        )
-                        .clickable(
-                            enabled = canRecord,
-                            role = Role.Button,
-                            onClickLabel = "Начать запись",
-                            onClick = onStart,
-                        ),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        AppIcons.Mic,
-                        contentDescription = null,
-                        tint = if (canRecord) Color.White else Palette.muted,
-                        modifier = Modifier.size(42.dp),
-                    )
+private fun RecordButton(state: UiState, onStart: () -> Unit) {
+    val enabled = !state.downloading
+    val presses = remember { MutableInteractionSource() }
+    Column(Modifier.fillMaxWidth().padding(bottom = 16.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+        Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
+            // Статичная заставка. Во время записи показываем только реальные уровни микрофона.
+            Canvas(Modifier.fillMaxWidth().height(160.dp)) {
+                val color = if (enabled) Palette.micBottom else Palette.field
+                drawCircle(Brush.radialGradient(listOf(color.copy(alpha = .24f), Color.Transparent), radius = 80.dp.toPx()), 80.dp.toPx())
+                for (radius in listOf(58, 68)) {
+                    drawCircle(color.copy(alpha = if (radius == 58) .38f else .15f), radius.dp.toPx(), style = Stroke(1.dp.toPx()))
                 }
-            }
-            Spacer(Modifier.height(10.dp))
-            Text(
-                when {
-                    state.downloading -> "Идёт загрузка модели…"
-                    else -> "Начать запись"
-                },
-                style = MaterialTheme.typography.titleLarge,
-                color = if (canRecord) Palette.fg else Palette.muted,
-            )
-            Spacer(Modifier.height(2.dp))
-            Text(
-                when {
-                    state.downloading -> "Дождитесь окончания загрузки — запись станет доступна"
-                    state.busy -> "Запись пойдёт параллельно с обработкой очереди"
-                    else -> "Нажмите, чтобы записать речь с микрофона"
-                },
-                style = MaterialTheme.typography.bodyMedium,
-                color = Palette.muted,
-                textAlign = TextAlign.Center,
-            )
-            HorizontalDivider(color = Palette.border, modifier = Modifier.padding(vertical = 10.dp))
-            val tinyReady = state.modelReady[TranscriberModel.TINYASR] == true
-            SwitchRow(
-                icon = AppIcons.Waveform,
-                title = "Живая расшифровка",
-                subtitle = if (tinyReady) "TinyASR печатает текст во время записи"
-                else "TinyASR печатает текст во время записи · модель ~45 МБ скачается при старте",
-                checked = state.liveTranscriptEnabled,
-                onChange = { vm.setLiveTranscriptEnabled(it) },
-            )
-            SwitchRow(
-                icon = AppIcons.Sparkles,
-                title = "Распознать после остановки",
-                subtitle = "Сразу поставить запись в очередь распознавания",
-                checked = state.autoProcessRecording,
-                onChange = { vm.setAutoProcessRecording(it) },
-            )
-        }
-    }
-}
-
-@Composable
-private fun ActiveControlCard(vm: AppViewModel, state: UiState) {
-    val rec = state.recorder
-    Surface(
-        color = Palette.panel,
-        shape = RoundedCornerShape(26.dp),
-        border = BorderStroke(1.dp, if (rec.paused) Palette.border else Palette.record.copy(alpha = 0.55f)),
-        modifier = Modifier.fillMaxWidth(),
-    ) {
-        Column(Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 16.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                if (!rec.starting) {
-                    PulsingDot(color = if (rec.paused) Palette.yellow else Palette.red, pulsing = !rec.paused)
-                    Spacer(Modifier.width(12.dp))
-                }
-                Text(
-                    if (rec.starting) "Подготовка…" else RecorderService.formatClock(rec.elapsedMs),
-                    style = MaterialTheme.typography.displayLarge,
-                    color = Palette.fg,
-                    maxLines = 1,
-                )
-                Spacer(Modifier.weight(1f))
-                if (!rec.starting) {
-                    Pill(
-                        text = if (rec.paused) "Пауза" else "Идёт запись",
-                        color = if (rec.paused) Palette.yellow else Color(0xFFFFB4B6),
-                        background = if (rec.paused) Palette.yellow.copy(alpha = 0.15f) else Palette.record.copy(alpha = 0.22f),
-                    )
-                }
-            }
-            if (rec.starting) {
-                Spacer(Modifier.height(8.dp))
-                Text(state.status, color = Palette.muted, fontSize = 14.sp, lineHeight = 20.sp)
-                val dp = state.downloadProgress
-                if (dp != null) {
-                    Spacer(Modifier.height(10.dp))
-                    InlineProgress(dp)
-                }
-            } else {
-                if (rec.status.isNotBlank()) {
-                    Spacer(Modifier.height(6.dp))
-                    ErrorNotice(rec.status, color = Palette.yellow)
-                }
-                Spacer(Modifier.height(12.dp))
-                Row(
-                    Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    SecondaryButton(
-                        text = if (rec.paused) "Продолжить" else "Пауза",
-                        icon = if (rec.paused) AppIcons.Play else AppIcons.Pause,
-                        onClick = { if (rec.paused) vm.resumeRecording() else vm.pauseRecording() },
-                        enabled = !rec.starting,
-                        modifier = Modifier.weight(1f),
-                        height = 58.dp,
-                    )
-                    PrimaryButton(
-                        text = "Остановить",
-                        icon = AppIcons.Stop,
-                        onClick = { vm.stopRecording() },
-                        enabled = !rec.starting,
-                        modifier = Modifier.weight(1f),
-                        containerColor = Palette.record,
-                        height = 58.dp,
-                    )
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun PulsingDot(color: Color, pulsing: Boolean, size: Int = 14) {
-    val transition = rememberInfiniteTransition(label = "recordingPulse")
-    val animated by transition.animateFloat(
-        initialValue = 1f,
-        targetValue = 0.35f,
-        animationSpec = infiniteRepeatable(tween(650, easing = FastOutSlowInEasing), RepeatMode.Reverse),
-        label = "pulseAlpha",
-    )
-    Box(
-        Modifier
-            .size(size.dp)
-            .clip(CircleShape)
-            .background(color.copy(alpha = if (pulsing) animated else 1f))
-    )
-}
-
-@Composable
-private fun LiveTranscriptPanel(rec: RecorderController.State, modifier: Modifier = Modifier) {
-    Surface(
-        color = Palette.panel,
-        shape = RoundedCornerShape(24.dp),
-        border = BorderStroke(1.dp, Palette.border),
-        modifier = modifier.fillMaxWidth(),
-    ) {
-        Column(Modifier.fillMaxSize()) {
-            Row(
-                Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 12.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Box(
-                    Modifier.size(40.dp).clip(RoundedCornerShape(12.dp)).background(Palette.panel2),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(AppIcons.Waveform, contentDescription = null, tint = Palette.accent2, modifier = Modifier.size(24.dp))
-                }
-                Spacer(Modifier.width(12.dp))
-                Column(Modifier.weight(1f)) {
-                    Text("Живая расшифровка", style = MaterialTheme.typography.titleMedium, color = Palette.fg)
-                    val caption = when {
-                        !rec.liveEnabled -> "выключена"
-                        rec.liveLang != null -> "TinyASR · язык: ${rec.liveLang.uppercase()}"
-                        else -> "TinyASR · язык определяется автоматически"
+                val heights = intArrayOf(9, 17, 26, 13, 32, 54, 74, 46, 22, 38, 17, 12, 27, 38, 18, 8, 15, 6, 3)
+                val space = center.x - 78.dp.toPx()
+                for (i in heights.indices) {
+                    val t = i.toFloat() / heights.lastIndex
+                    val dx = 76.dp.toPx() + t * space
+                    val half = heights[i].dp.toPx() / 2
+                    for (sign in -1..1 step 2) {
+                        val x = center.x + sign * dx
+                        drawLine(Palette.accent.copy(alpha = .92f - t * .76f),
+                            Offset(x, center.y - half), Offset(x, center.y + half),
+                            (space / 34).coerceIn(2.dp.toPx(), 4.dp.toPx()), StrokeCap.Round)
                     }
-                    Text(caption, color = Palette.muted, fontSize = 13.sp, lineHeight = 18.sp)
-                }
-                if (rec.active && rec.liveEnabled) {
-                    Spacer(Modifier.width(8.dp))
-                    Pill(
-                        text = if (rec.paused) "ПАУЗА" else "LIVE",
-                        icon = AppIcons.RecordDot,
-                        color = Color.White,
-                        background = if (rec.paused) Palette.yellow.copy(alpha = 0.35f) else Palette.record,
-                    )
                 }
             }
-            HorizontalDivider(color = Palette.border)
-            Box(Modifier.fillMaxWidth().weight(1f)) {
-                when {
-                    !rec.liveEnabled -> CenteredHint(
-                        icon = AppIcons.Waveform,
-                        title = "Живая расшифровка выключена",
-                        text = "Включите переключатель «Живая расшифровка» перед началом записи — текст будет появляться здесь по мере речи.",
-                    )
-                    rec.liveText.isEmpty() -> CenteredHint(
-                        icon = AppIcons.Waveform,
-                        title = if (rec.starting) "Подготовка расшифровки…" else "Здесь появится текст",
-                        text = if (rec.starting) "Загружаем модель и открываем потоковую сессию TinyASR."
-                        else if (rec.active) "Слушаю… Говорите — текст появится по мере речи."
-                        else "Во время записи TinyASR будет печатать сюда распознанный текст. Чем больше экрана — тем больше текста вы увидите.",
-                    )
-                    else -> LiveText(rec.liveText)
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun CenteredHint(icon: androidx.compose.ui.graphics.vector.ImageVector, title: String, text: String) {
-    Column(
-        Modifier.fillMaxSize().padding(horizontal = 28.dp, vertical = 20.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.Center,
-    ) {
-        Icon(icon, contentDescription = null, tint = Palette.accent.copy(alpha = 0.75f), modifier = Modifier.size(44.dp))
-        Spacer(Modifier.height(10.dp))
-        Text(title, style = MaterialTheme.typography.titleMedium, color = Palette.fg, textAlign = TextAlign.Center)
-        Spacer(Modifier.height(4.dp))
-        Text(text, color = Palette.muted, fontSize = 14.sp, lineHeight = 20.sp, textAlign = TextAlign.Center)
-    }
-}
-
-@Composable
-private fun LiveText(text: String) {
-    val scroll = rememberScrollState()
-    LaunchedEffect(text) { scroll.scrollTo(scroll.maxValue) }
-    Column(
-        Modifier
-            .fillMaxSize()
-            .verticalScroll(scroll)
-            .padding(horizontal = 18.dp, vertical = 16.dp)
-    ) {
-        Text(
-            text,
-            style = MaterialTheme.typography.bodyLarge,
-            color = Palette.fg,
-        )
-    }
-}
-
-@Composable
-private fun RecordingsSection(
-    vm: AppViewModel,
-    state: UiState,
-    onRename: (LocalRecording) -> Unit,
-    onDelete: (LocalRecording) -> Unit,
-) {
-    Row(
-        Modifier.fillMaxWidth().padding(top = 2.dp, start = 4.dp, end = 4.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        SectionLabel("Мои записи · ${state.recordings.size}", modifier = Modifier.weight(1f))
-        if (state.recordings.isNotEmpty()) {
-            Text(
-                "%.1f МБ".format(state.recordings.sumOf { it.sizeBytes } / 1_000_000.0),
-                color = Palette.muted, fontSize = 13.sp, fontWeight = FontWeight.Medium,
-            )
-        }
-    }
-    if (state.recordings.isEmpty()) {
-        SectionCard {
             Column(
-                Modifier.fillMaxWidth().padding(vertical = 8.dp),
+                Modifier.padding(top = 30.dp).clickable(interactionSource = presses, indication = null,
+                    enabled = enabled, role = Role.Button, onClick = onStart),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
-                Icon(AppIcons.Mic, contentDescription = null, tint = Palette.field, modifier = Modifier.size(40.dp))
-                Spacer(Modifier.height(8.dp))
-                Text("Записей пока нет", color = Palette.fg, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
-                Spacer(Modifier.height(4.dp))
-                Text(
-                    "Нажмите «Начать запись» выше — запись появится здесь. Её можно будет проиграть, переименовать, переслать или удалить.",
-                    color = Palette.muted, fontSize = 13.sp, lineHeight = 19.sp, textAlign = TextAlign.Center,
-                )
+                Box(Modifier.size(100.dp).clip(CircleShape)
+                    .background(if (enabled) Brush.linearGradient(listOf(Palette.micTop, Palette.micBottom))
+                        else Brush.linearGradient(listOf(Palette.panel2, Palette.panel3)))
+                    .indication(presses, ripple(bounded = false)), contentAlignment = Alignment.Center) {
+                    Icon(AppIcons.Microphone, null, Modifier.size(44.dp), tint = if (enabled) Palette.micInk else Palette.muted)
+                }
+                Text(if (enabled) "Начать запись" else "Загрузка модели…",
+                    Modifier.padding(top = 41.dp, bottom = 11.dp),
+                    style = MaterialTheme.typography.titleLarge, color = Palette.fg)
             }
         }
-    } else {
-        Column(verticalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
-            state.recordings.forEach { rec ->
-                RecordingCard(vm, state, rec, onRename, onDelete)
-            }
-        }
+        if (state.busy) Text("Обработка файлов продолжится", color = Palette.muted, style = MaterialTheme.typography.bodySmall)
     }
 }
 
 @Composable
-private fun RecordingCard(
-    vm: AppViewModel,
-    state: UiState,
-    rec: LocalRecording,
-    onRename: (LocalRecording) -> Unit,
-    onDelete: (LocalRecording) -> Unit,
-) {
+private fun ActiveRecording(vm: AppViewModel, state: UiState, modifier: Modifier) {
+    val rec = state.recorder
+    val color = if (rec.paused) Palette.yellow else Palette.red
+    BoxWithConstraints(modifier.padding(horizontal = 20.dp)) {
+        val compact = maxHeight < 420.dp || LocalDensity.current.fontScale > 1.4f
+        val transcriptHeight = (maxHeight - 256.dp).coerceAtLeast(220.dp)
+        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(vertical = 12.dp),
+            horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            if (rec.starting) {
+                SectionLabel("Подготовка записи")
+                StatusLine(state.status)
+                state.downloadProgress?.let { InlineProgress(it) }
+                return@Column
+            }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(if (rec.paused) AppIcons.Pause else AppIcons.RecordDot, null, Modifier.size(18.dp), tint = color)
+                Spacer(Modifier.width(6.dp))
+                Text(if (rec.paused) "Пауза" else "Идёт запись", color = color, style = MaterialTheme.typography.titleMedium)
+            }
+            Text(RecorderService.formatClock(rec.elapsedMs), style = MaterialTheme.typography.displayLarge,
+                autoSize = TextAutoSize.StepBased(22.sp, if (compact) 38.sp else 56.sp), maxLines = 1, color = Palette.fg)
+            val levels = RecorderController.levels.collectAsState()
+            Canvas(Modifier.fillMaxWidth().height(if (compact) 28.dp else 56.dp)) {
+                val bars = levels.value
+                val step = size.width / bars.size
+                bars.forEachIndexed { index, level ->
+                    val x = (index + .5f) * step
+                    val h = level * center.y
+                    drawLine(color, Offset(x, center.y - h), Offset(x, center.y + h), step * .56f, StrokeCap.Round)
+                }
+            }
+            val stack = narrowTextLayout() || (this@BoxWithConstraints.maxWidth < 336.dp && rec.paused)
+            FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp), maxItemsInEachRow = if (stack) 1 else 2) {
+                SecondaryButton(if (rec.paused) "Продолжить" else "Пауза",
+                    { if (rec.paused) vm.resumeRecording() else vm.pauseRecording() }, Modifier.weight(1f),
+                    icon = if (rec.paused) AppIcons.Play else AppIcons.Pause)
+                PrimaryButton("Стоп", vm::stopRecording, Modifier.weight(1f), icon = AppIcons.Stop,
+                    containerColor = Palette.record, contentColor = Color.White)
+            }
+            if (rec.status.isNotBlank()) ErrorNotice(rec.status)
+            if (rec.liveEnabled) {
+                SectionCard {
+                    Text("Живая расшифровка" + (rec.liveLang?.let { " · ${it.uppercase()}" } ?: ""),
+                        style = MaterialTheme.typography.titleMedium, color = Palette.accent2)
+                    Spacer(Modifier.height(8.dp))
+                    val scroll = rememberScrollState()
+                    LaunchedEffect(rec.liveText) { scroll.scrollTo(scroll.maxValue) }
+                    Text(rec.liveText.ifBlank { if (rec.paused) "Запись приостановлена" else "Говорите — здесь появится текст." },
+                        modifier = Modifier.fillMaxWidth().heightIn(max = transcriptHeight).verticalScroll(scroll),
+                        color = if (rec.liveText.isBlank()) Palette.muted else Palette.fg, style = MaterialTheme.typography.bodyLarge)
+                }
+            } else Text("Живая расшифровка выключена", color = Palette.muted, textAlign = TextAlign.Center)
+        }
+    }
+}
+
+private val stamp = DateTimeFormatter.ofPattern("'Запись' yyyy-MM-dd HH-mm-ss'.wav'", Locale.ROOT)
+private val shortDate = DateTimeFormatter.ofPattern("d MMM yyyy", Locale.forLanguageTag("ru"))
+private val time = DateTimeFormatter.ofPattern("HH:mm:ss")
+
+@Composable
+private fun RecordingCard(vm: AppViewModel, state: UiState, rec: LocalRecording, linked: QueueItem?,
+    onRename: () -> Unit, onDelete: () -> Unit) {
     val ctx = LocalContext.current
     val player = state.player
-    val isCurrent = player.path == rec.file.absolutePath
-    val playing = isCurrent && player.playing
-    val linked = state.items.lastOrNull { it.uri == Uri.fromFile(rec.file) }
-    val durSec = if (isCurrent && player.durationMs > 0) player.durationMs / 1000.0 else rec.durationSec
-    Surface(
-        color = Palette.panel,
-        shape = RoundedCornerShape(20.dp),
-        border = BorderStroke(1.dp, if (playing) Palette.accent.copy(alpha = 0.6f) else Palette.border),
-        modifier = Modifier.fillMaxWidth(),
-    ) {
-        Column(Modifier.fillMaxWidth().padding(14.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Surface(
-                    color = if (playing) Palette.accentStrong else Palette.panel2,
-                    shape = CircleShape,
-                    border = BorderStroke(1.dp, if (playing) Palette.accentStrong else Palette.border),
-                    modifier = Modifier
-                        .size(48.dp)
-                        .clip(CircleShape)
-                        .clickable(
-                            role = Role.Button,
-                            onClickLabel = if (playing) "Пауза" else "Проиграть запись",
-                            onClick = { vm.togglePlayRecording(rec) },
-                        ),
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            if (playing) AppIcons.Pause else AppIcons.Play,
-                            contentDescription = if (playing) "Пауза" else "Проиграть запись",
-                            tint = if (playing) Color.White else Palette.accent2,
-                            modifier = Modifier.size(24.dp),
-                        )
-                    }
-                }
-                Spacer(Modifier.width(12.dp))
-                Column(Modifier.weight(1f)) {
-                    Text(
-                        linked?.displayName() ?: rec.name,
-                        color = Palette.fg, fontSize = 16.sp, fontWeight = FontWeight.SemiBold,
-                        lineHeight = 22.sp, maxLines = 2, overflow = TextOverflow.Ellipsis,
-                    )
-                    val meta = ArrayList<String>()
-                    meta.add(Formats.fmtDur(durSec))
-                    meta.add("%.1f МБ".format(rec.sizeBytes / 1_000_000.0))
-                    meta.add(SimpleDateFormat("dd.MM.yyyy HH:mm", Locale.getDefault()).format(Date(rec.modifiedMs)))
-                    Text(meta.joinToString(" · "), color = Palette.muted, fontSize = 13.sp, lineHeight = 18.sp)
-                    if (linked != null) {
-                        val st = queueStatusText(linked).replaceFirstChar { it.uppercase() }
-                        Text(
-                            "В очереди: $st" + if (!linked.aiText.isNullOrBlank()) " · есть саммари" else "",
-                            color = queueStatusColor(linked), fontSize = 13.sp, fontWeight = FontWeight.Medium, lineHeight = 18.sp,
-                        )
-                    }
-                }
+    val current = player.path == rec.file.absolutePath
+    val playing = current && player.playing
+    val created = remember(rec.name) { runCatching { LocalDateTime.parse(rec.name, stamp) }.getOrNull() }
+    val date = created ?: Instant.ofEpochMilli(rec.modifiedMs).atZone(ZoneId.systemDefault()).toLocalDateTime()
+    val title = linked?.topic?.takeIf { it.isNotBlank() } ?: created?.let { "Запись в ${it.format(time)}" } ?: rec.name.removeSuffix(".wav")
+    val done = linked?.status == ItemStatus.DONE
+    SectionCard(inset = 12.dp) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            FilledIconButton(onClick = { vm.togglePlayRecording(rec) }, modifier = Modifier.size(48.dp),
+                colors = IconButtonDefaults.filledIconButtonColors(
+                    containerColor = if (playing) Palette.accent else Palette.panel3,
+                    contentColor = if (playing) Palette.onAccent else Palette.accent2)) {
+                Icon(if (playing) AppIcons.Pause else AppIcons.Play,
+                    if (playing) "Пауза: $title" else "Слушать: $title", Modifier.size(26.dp))
             }
-            if (isCurrent) {
-                val totalMs = if (player.durationMs > 0) player.durationMs else (rec.durationSec * 1000).toInt()
-                val prog = if (totalMs > 0) (player.positionMs.toFloat() / totalMs).coerceIn(0f, 1f) else 0f
-                Spacer(Modifier.height(10.dp))
-                InlineProgress(prog, color = Palette.accent)
-                Spacer(Modifier.height(4.dp))
-                Text(
-                    "${Formats.fmtDur(player.positionMs / 1000.0)} / ${Formats.fmtDur(totalMs / 1000.0)}",
-                    color = Palette.muted, fontSize = 13.sp,
-                )
+            Column(Modifier.weight(1f).padding(start = 12.dp)
+                .then(if (done) Modifier.clickable(role = Role.Button, onClickLabel = "Открыть текст") {
+                    vm.openResult(linked.id)
+                } else Modifier)) {
+                Text(title, color = Palette.fg, style = MaterialTheme.typography.titleSmall)
+                Text("${Formats.fmtDur(rec.durationSec)}  ·  ${date.format(shortDate)}  ·  %.1f МБ".format(rec.sizeBytes / 1e6),
+                    color = Palette.muted, style = MaterialTheme.typography.bodySmall)
+                if (linked != null && !done) Text(queueStatusText(linked),
+                    color = queueStatusColor(linked), style = MaterialTheme.typography.bodySmall)
             }
-            Spacer(Modifier.height(10.dp))
-            FlowRow(
-                Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                if (linked?.status == ItemStatus.DONE) {
-                    ActionChip("Открыть", AppIcons.FileText) { vm.openResult(linked.id) }
+            MoreActions("Действия с записью ${rec.name}", buildList {
+                if (linked == null) add(MenuAction("Добавить в очередь", AppIcons.Plus) { vm.addFiles(listOf(Uri.fromFile(rec.file))) })
+                else if (linked.status != ItemStatus.PENDING && linked.status != ItemStatus.PROCESSING) {
+                    add(MenuAction("Распознать заново", AppIcons.Refresh) { vm.reprocessItem(linked.id) })
                 }
-                if (linked != null && linked.status != ItemStatus.PROCESSING && linked.status != ItemStatus.PENDING) {
-                    ActionChip("Повторить", AppIcons.Refresh) { vm.reprocessItem(linked.id) }
-                }
-                ActionChip("Переслать", AppIcons.Share) {
-                    ResultExporter.shareFile(ctx, rec.name, "audio/wav", rec.file)
-                }
-                ActionChip("Переименовать", AppIcons.Edit) { onRename(rec) }
-                ActionChip("Удалить", AppIcons.Trash, color = Palette.red) { onDelete(rec) }
+                add(MenuAction("Поделиться аудио", AppIcons.Share) { ResultExporter.shareFile(ctx, rec.name, "audio/wav", rec.file) })
+                add(MenuAction("Переименовать", AppIcons.Edit, run = onRename))
+                add(MenuAction("Удалить", AppIcons.Trash, true, onDelete))
+            })
+        }
+        if (current) {
+            val duration = player.durationMs.takeIf { it > 0 } ?: (rec.durationSec * 1000).toInt()
+            Spacer(Modifier.height(12.dp))
+            InlineProgress(player.positionMs.toFloat() / duration.coerceAtLeast(1))
+            Text("${Formats.fmtDur(player.positionMs / 1000.0)} / ${Formats.fmtDur(duration / 1000.0)}",
+                color = Palette.muted, style = MaterialTheme.typography.bodySmall)
+        }
+        if (done) {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                LinkButton("Открыть текст") { vm.openResult(linked.id) }
+                if (!linked.aiText.isNullOrBlank()) LinkButton("Саммари") { vm.openResult(linked.id, showAi = true) }
             }
         }
     }

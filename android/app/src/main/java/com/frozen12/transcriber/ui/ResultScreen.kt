@@ -1,199 +1,104 @@
 package com.frozen12.transcriber.ui
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.os.Build
+import android.widget.Toast
 import androidx.activity.compose.BackHandler
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.safeDrawingPadding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Icon
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.frozen12.transcriber.engine.Formats
 import com.frozen12.transcriber.export.ResultExporter
 
-/** Экран результата: вкладки «Текст» и «Саммари», крупный читаемый текст, пути сохранения. */
+// Подсветка реплик не меняет исходный текст при выделении, копировании и отправке.
+private val speakerPrefix = Regex("""(?m)^Участник (\d+):""")
+
+private fun readableText(text: String) = buildAnnotatedString {
+    append(text)
+    val colors = listOf(Palette.accent2, Palette.green, Palette.yellow, Palette.red)
+    for (match in speakerPrefix.findAll(text)) {
+        val number = match.groupValues[1].toIntOrNull() ?: continue
+        if (number < 1) continue
+        addStyle(SpanStyle(color = colors[(number - 1) % colors.size], fontWeight = FontWeight.SemiBold),
+            match.range.first, match.range.last + 1)
+    }
+}
+
 @Composable
 fun ResultScreen(vm: AppViewModel, state: UiState, item: QueueItem) {
     BackHandler { vm.closeResult() }
     val ctx = LocalContext.current
-    val base = item.resultBase()
     val hasAi = !item.aiText.isNullOrBlank()
-    var tab by remember(item.id) { mutableStateOf(if (state.resultShowAi && hasAi) 1 else 0) }
-    val showingAi = hasAi && tab == 1
-
-    Column(
-        Modifier
-            .fillMaxSize()
-            .background(Palette.bg)
-            .safeDrawingPadding()
-            .padding(horizontal = 16.dp),
-    ) {
-        TopBackBar(title = item.displayName(), onBack = { vm.closeResult() }) {
-            AppIconButton(
-                icon = AppIcons.Share,
-                contentDescription = if (showingAi) "Поделиться саммари" else "Поделиться текстом",
-                tint = Palette.accent2,
-                onClick = {
-                    if (showingAi) {
-                        ResultExporter.shareText(ctx, base + ".ai.txt", "text/plain", item.aiText ?: "")
-                    } else {
-                        ResultExporter.shareText(ctx, base + ".txt", "text/plain", item.resultText ?: "")
-                    }
-                },
-            )
-        }
-        val meta = ArrayList<Pair<ImageVector?, String>>()
-        item.durationSec?.let { meta.add(AppIcons.Clock to Formats.fmtDur(it)) }
-        item.realSec?.let { meta.add(null to "факт ${resultFmtReal(it)}") }
-        if (item.isRecording) meta.add(AppIcons.Mic to "с микрофона")
-        if (meta.isNotEmpty()) {
-            Row(
-                Modifier.fillMaxWidth().padding(bottom = 12.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                meta.forEach { (icon, text) ->
-                    Pill(text = text, icon = icon, color = Palette.muted, background = Palette.panel2)
+    var ai by rememberSaveable(item.id) { mutableStateOf(state.resultShowAi && hasAi) }
+    val text = (if (ai) item.aiText else item.resultText).orEmpty().trim()
+    val name = item.resultBase() + if (ai) ".ai.txt" else ".txt"
+    Box(Modifier.fillMaxSize().background(Palette.bg).safeDrawingPadding(), contentAlignment = Alignment.TopCenter) {
+        Column(Modifier.widthIn(max = 680.dp).fillMaxSize().padding(horizontal = 16.dp)) {
+            TopBackBar("Результат", vm::closeResult) {
+                AppIconButton(AppIcons.Copy, if (ai) "Скопировать саммари" else "Скопировать текст", {
+                    runCatching { ctx.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText(name, text)) }
+                        .onFailure { Toast.makeText(ctx, "Не удалось скопировать. Попробуйте «Поделиться».", Toast.LENGTH_LONG).show() }
+                        .onSuccess { if (Build.VERSION.SDK_INT < 33) Toast.makeText(ctx, "Текст скопирован", Toast.LENGTH_SHORT).show() }
+                }, enabled = text.isNotEmpty())
+                AppIconButton(AppIcons.Share, if (ai) "Поделиться саммари" else "Поделиться текстом", {
+                    ResultExporter.shareText(ctx, name, "text/plain", text)
+                }, tint = Palette.accent2)
+            }
+            if (hasAi) {
+                Row(Modifier.fillMaxWidth().padding(bottom = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    ChipButton("Текст", !ai, Modifier.weight(1f)) { ai = false }
+                    ChipButton("Саммари", ai, Modifier.weight(1f)) { ai = true }
                 }
             }
-        }
-        if (hasAi) {
-            Row(
-                Modifier.fillMaxWidth().padding(bottom = 12.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                ResultTab("Текст", AppIcons.FileText, selected = tab == 0, modifier = Modifier.weight(1f)) { tab = 0 }
-                ResultTab("Саммари", AppIcons.Sparkles, selected = tab == 1, modifier = Modifier.weight(1f)) { tab = 1 }
-            }
-        }
-        Surface(
-            color = Palette.panel,
-            shape = RoundedCornerShape(24.dp),
-            border = BorderStroke(1.dp, Palette.border),
-            modifier = Modifier.weight(1f).fillMaxWidth(),
-        ) {
-            Column(
-                Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(18.dp),
-            ) {
+            val transcriptScroll = rememberScrollState()
+            val summaryScroll = rememberScrollState()
+            Column(Modifier.weight(1f).verticalScroll(if (ai) summaryScroll else transcriptScroll)
+                .padding(horizontal = 4.dp, vertical = 16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                SectionLabel(item.topic?.takeIf { it.isNotBlank() } ?: item.resultBase())
+                val info = buildList {
+                    if (!item.topic.isNullOrBlank()) add(item.name)
+                    item.durationSec?.let { add(Formats.fmtDur(it)) }
+                    if (item.isRecording) add("Микрофон")
+                    item.realSec?.let { add("Обработка: %.1f с".format(it)) }
+                }
+                if (info.isNotEmpty()) Text(info.joinToString("  ·  "), color = Palette.muted, style = MaterialTheme.typography.bodySmall)
+                HorizontalDivider(color = Palette.border)
                 SelectionContainer {
-                    Text(
-                        if (showingAi) item.aiText!!.trim()
-                        else item.resultText?.trim().orEmpty().ifEmpty { "(пусто — речь не распознана)" },
-                        style = MaterialTheme.typography.bodyLarge,
-                        color = Palette.fg,
-                    )
+                    Text(remember(text) { readableText(text.ifBlank { "Речь не распознана. Проверьте язык и повторите обработку." }) },
+                        style = MaterialTheme.typography.bodyLarge, color = Palette.fg)
+                }
+                item.aiError?.let { ErrorNotice("Саммари не готово: $it") }
+                val paths = listOfNotNull(item.txtFile, item.aiFile, item.srtFile)
+                if (paths.isNotEmpty()) SectionCard(inset = 4.dp) {
+                    var expanded by rememberSaveable(item.id) { mutableStateOf(false) }
+                    OptionRow(AppIcons.Library, if (expanded) "Скрыть пути к файлам" else "Сохранённые файлы",
+                        listOfNotNull(item.txtFile?.let { "Текст" }, item.aiFile?.let { "Саммари" }, item.srtFile?.let { "Субтитры" })
+                            .joinToString(" · "), Palette.green) { expanded = !expanded }
+                    if (expanded) paths.forEach {
+                        Text(it, Modifier.padding(bottom = 8.dp), color = Palette.muted, style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+                item.srtText?.let { srt ->
+                    SecondaryButton("Поделиться субтитрами", {
+                        ResultExporter.shareText(ctx, item.resultBase() + ".srt", "application/x-subrip", srt)
+                    }, Modifier.fillMaxWidth(), icon = AppIcons.Subtitles)
                 }
             }
         }
-        if (item.aiError != null) {
-            Spacer(Modifier.height(8.dp))
-            ErrorNotice("Саммари не готово: ${item.aiError}", color = Palette.yellow)
-        }
-        Column(Modifier.fillMaxWidth().padding(vertical = 10.dp)) {
-            item.txtFile?.let { SavedLine(AppIcons.FileText, "Текст", it) }
-            item.aiFile?.let { SavedLine(AppIcons.Sparkles, "Саммари", it) }
-            if (item.srtText != null && item.srtFile != null) {
-                val srtText = item.srtText
-                SavedLine(
-                    icon = AppIcons.Subtitles,
-                    label = "Субтитры",
-                    path = item.srtFile,
-                    action = {
-                        LinkButton("Поделиться .srt") {
-                            ResultExporter.shareText(ctx, base + ".srt", "application/x-subrip", srtText)
-                        }
-                    },
-                )
-            }
-        }
     }
 }
-
-@Composable
-private fun ResultTab(
-    label: String,
-    icon: ImageVector,
-    selected: Boolean,
-    modifier: Modifier = Modifier,
-    onClick: () -> Unit,
-) {
-    val shape = RoundedCornerShape(14.dp)
-    Surface(
-        color = if (selected) Palette.accentStrong else Palette.panel2,
-        shape = shape,
-        border = BorderStroke(1.dp, if (selected) Palette.accentStrong else Palette.border),
-        modifier = modifier.height(48.dp).clip(shape).clickable(role = Role.Tab, onClick = onClick),
-    ) {
-        Row(
-            Modifier.fillMaxSize(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.Center,
-        ) {
-            Icon(icon, contentDescription = null, tint = if (selected) Color.White else Palette.muted, modifier = Modifier.size(20.dp))
-            Spacer(Modifier.width(8.dp))
-            Text(
-                label,
-                color = if (selected) Color.White else Palette.fg,
-                fontSize = 15.sp,
-                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-            )
-        }
-    }
-}
-
-@Composable
-private fun SavedLine(
-    icon: ImageVector,
-    label: String,
-    path: String,
-    action: (@Composable () -> Unit)? = null,
-) {
-    Row(
-        Modifier.fillMaxWidth().padding(vertical = 2.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Icon(icon, contentDescription = null, tint = Palette.field, modifier = Modifier.size(18.dp))
-        Spacer(Modifier.width(8.dp))
-        Text(
-            "$label: $path",
-            color = Palette.muted,
-            fontSize = 13.sp,
-            lineHeight = 18.sp,
-            modifier = Modifier.weight(1f),
-        )
-        if (action != null) action()
-    }
-}
-
-private fun resultFmtReal(sec: Double): String =
-    if (sec < 60) "%.1f с".format(sec).replace('.', ',') else Formats.fmtDur(sec)

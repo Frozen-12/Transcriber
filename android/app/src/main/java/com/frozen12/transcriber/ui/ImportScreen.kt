@@ -16,6 +16,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.selection.toggleable
@@ -35,7 +38,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.frozen12.transcriber.engine.DeviceRecording
@@ -53,7 +55,8 @@ fun ImportScreen(vm: AppViewModel, state: UiState) {
             .fillMaxSize()
             .background(Palette.bg)
             .safeDrawingPadding()
-            .padding(horizontal = 16.dp),
+            .padding(horizontal = 20.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         TopBackBar(title = "Записи диктофона", onBack = { vm.closeImport() }) {
             AppIconButton(
@@ -76,7 +79,7 @@ fun ImportScreen(vm: AppViewModel, state: UiState) {
                 }
             }
             err != null -> {
-                Column(Modifier.fillMaxWidth().padding(top = 12.dp)) {
+                Column(Modifier.widthIn(max = 640.dp).fillMaxWidth().verticalScroll(rememberScrollState()).padding(top = 12.dp)) {
                     ErrorNotice(err)
                     Spacer(Modifier.height(12.dp))
                     SecondaryButton(
@@ -89,7 +92,7 @@ fun ImportScreen(vm: AppViewModel, state: UiState) {
             }
             state.importItems.isEmpty() -> {
                 Column(
-                    Modifier.fillMaxWidth().weight(1f).padding(horizontal = 20.dp),
+                    Modifier.widthIn(max = 640.dp).fillMaxWidth().weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 20.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.Center,
                 ) {
@@ -107,18 +110,15 @@ fun ImportScreen(vm: AppViewModel, state: UiState) {
                 }
             }
             else -> {
-                Text(
-                    "Найдено записей: ${state.importItems.size}. Отметьте нужные — они встанут в очередь распознавания.",
-                    color = Palette.muted,
-                    fontSize = 14.sp,
-                    lineHeight = 20.sp,
-                    modifier = Modifier.padding(bottom = 10.dp),
-                )
                 LazyColumn(
-                    Modifier.weight(1f),
+                    Modifier.widthIn(max = 640.dp).weight(1f),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                     contentPadding = PaddingValues(bottom = 8.dp),
                 ) {
+                    item {
+                        Text("Выбрано: ${state.importSelected.size} из ${state.importItems.size}",
+                            color = Palette.muted, style = MaterialTheme.typography.bodyMedium)
+                    }
                     items(state.importItems, key = { it.id }) { rec ->
                         ImportRow(
                             rec = rec,
@@ -133,7 +133,7 @@ fun ImportScreen(vm: AppViewModel, state: UiState) {
                     icon = AppIcons.Plus,
                     onClick = { vm.addSelectedImports() },
                     enabled = state.importSelected.isNotEmpty(),
-                    modifier = Modifier.fillMaxWidth().padding(vertical = 10.dp),
+                    modifier = Modifier.widthIn(max = 640.dp).fillMaxWidth().padding(vertical = 10.dp),
                     height = 58.dp,
                 )
             }
@@ -174,8 +174,6 @@ private fun ImportRow(rec: DeviceRecording, selected: Boolean, onToggle: () -> U
                     fontSize = 16.sp,
                     fontWeight = FontWeight.SemiBold,
                     lineHeight = 22.sp,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
                 )
                 val meta = ArrayList<String>()
                 rec.durationSec?.let { meta.add(Formats.fmtDur(it)) }
@@ -188,8 +186,6 @@ private fun ImportRow(rec: DeviceRecording, selected: Boolean, onToggle: () -> U
                     color = Palette.muted,
                     fontSize = 13.sp,
                     lineHeight = 18.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
                 )
             }
         }

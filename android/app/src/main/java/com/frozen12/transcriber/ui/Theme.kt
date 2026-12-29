@@ -12,42 +12,37 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
-/** Тёмная палитра в стиле настольной версии: глубокий синий фон, синий акцент, красная запись. */
+/** Тёмные поверхности, сиреневый акцент и отдельный цвет микрофона. */
 object Palette {
-    val bg = Color(0xFF0B1120)
-    val bgTop = Color(0xFF111A2E)
-    val panel = Color(0xFF141D30)
-    val panel2 = Color(0xFF1C2740)
-    val panel3 = Color(0xFF26334F)
-    val border = Color(0xFF2A3854)
-    val field = Color(0xFF6B7C9E)
-    val fg = Color(0xFFF1F5FB)
-    val muted = Color(0xFF9AA8C2)
-
-    /** Акцент для иконок, ссылок и обводок на тёмном фоне. */
-    val accent = Color(0xFF5B95FF)
-    val accent2 = Color(0xFF8AB4FF)
-
-    /** Заливка основных синих кнопок/чипов (белый текст даёт контраст ≥ 4.5:1). */
-    val accentStrong = Color(0xFF2563EB)
-
-    val green = Color(0xFF3DD68C)
-    val onGreen = Color(0xFF05210F)
-    val red = Color(0xFFF26A6E)
-
-    /** Кнопка записи: белый текст на этом фоне даёт контраст ≥ 4.5:1. */
-    val record = Color(0xFFD23A3F)
-    val recordDark = Color(0xFFB22E33)
-    val yellow = Color(0xFFF0B23E)
+    val bg = Color(0xFF0D0E14)
+    val nav = Color(0xFF14151E)
+    val panel = Color(0xFF1B1C27)
+    val panel2 = Color(0xFF262837)
+    val panel3 = Color(0xFF393354)
+    val border = Color(0xFF333542)
+    val field = Color(0xFF888BA2)
+    val fg = Color(0xFFF6F5FF)
+    val muted = Color(0xFFAFB1C5)
+    val accent = Color(0xFFB4A3FF)
+    val accent2 = Color(0xFFC6BBFF)
+    val accentStrong = Color(0xFF7051D6)
+    val onAccent = Color(0xFF211643)
+    val green = Color(0xFF76E1C1)
+    val red = Color(0xFFFF9198)
+    val record = Color(0xFFC6314E)
+    val micTop = Color(0xFFFF927F)
+    val micBottom = Color(0xFFFF526F)
+    val micInk = Color(0xFF370F20)
+    val yellow = Color(0xFFFFCD86)
 }
 
 private val scheme = darkColorScheme(
-    primary = Palette.accentStrong,
-    onPrimary = Color.White,
+    primary = Palette.accent,
+    onPrimary = Palette.onAccent,
     primaryContainer = Palette.panel3,
     onPrimaryContainer = Palette.fg,
     secondary = Palette.green,
-    onSecondary = Palette.onGreen,
+    onSecondary = Palette.bg,
     tertiary = Palette.accent2,
     onTertiary = Palette.bg,
     background = Palette.bg,
@@ -56,14 +51,17 @@ private val scheme = darkColorScheme(
     onSurface = Palette.fg,
     surfaceVariant = Palette.panel2,
     onSurfaceVariant = Palette.muted,
-    outline = Palette.border,
+    surfaceContainer = Palette.panel2,
+    surfaceContainerHigh = Palette.panel2,
+    surfaceContainerHighest = Palette.panel3,
+    outline = Palette.field,
     outlineVariant = Palette.border,
     error = Palette.red,
-    onError = Color.White,
+    onError = Palette.micInk,
 )
 
 private val appTypography = Typography(
-    displayLarge = TextStyle(fontSize = 54.sp, fontWeight = FontWeight.Bold, lineHeight = 60.sp, letterSpacing = (-0.5).sp),
+    displayLarge = TextStyle(fontSize = 56.sp, fontWeight = FontWeight.Medium, lineHeight = 64.sp, letterSpacing = (-1).sp, fontFeatureSettings = "tnum"),
     headlineLarge = TextStyle(fontSize = 30.sp, fontWeight = FontWeight.Bold, lineHeight = 36.sp, letterSpacing = (-0.3).sp),
     headlineMedium = TextStyle(fontSize = 25.sp, fontWeight = FontWeight.Bold, lineHeight = 31.sp, letterSpacing = (-0.2).sp),
     titleLarge = TextStyle(fontSize = 20.sp, fontWeight = FontWeight.SemiBold, lineHeight = 26.sp),

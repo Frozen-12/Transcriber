@@ -22,6 +22,8 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import kotlin.math.max
+import kotlin.math.abs
+import kotlin.math.sqrt
 
 /**
  * Диктофон приложения: запись с микрофона в WAV (16 кГц моно, PCM16) + живая расшифровка
@@ -52,6 +54,9 @@ object RecorderController {
 
     private val _state = MutableStateFlow(State())
     val state: StateFlow<State> = _state
+    // Уровень звука нужен только открытому экрану записи, не сервису уведомлений.
+    private val _levels = MutableStateFlow(FloatArray(64))
+    val levels: StateFlow<FloatArray> = _levels
     private val _finished = MutableSharedFlow<Finished>(extraBufferCapacity = 4)
     val finished: SharedFlow<Finished> = _finished
 
@@ -150,7 +155,8 @@ object RecorderController {
                 throw RuntimeException("Микрофон недоступен (возможно, занят другим приложением)")
             }
             status("")
-            _state.update { it.copy(starting = false, active = true, paused = false) }
+            _levels.value = FloatArray(64)
+            _state.update { it.copy(starting = false, active = true, paused = false, liveEnabled = liveOk) }
             // 4. Foreground-сервис с уведомлением
             runCatching { RecorderService.start(ctx) }
             // 5. Поток чтения
@@ -218,6 +224,15 @@ object RecorderController {
             if (n == 0) continue
             if (!paused) {
                 for (i in 0 until n) floatBuf[i] = reader[i] / 32768f
+                if (_levels.subscriptionCount.value > 0) {
+                    var peak = 0f
+                    for (i in 0 until n) peak = max(peak, abs(floatBuf[i]))
+                    val previous = _levels.value
+                    val next = FloatArray(previous.size)
+                    previous.copyInto(next, startIndex = 1)
+                    next[next.lastIndex] = sqrt(peak)
+                    _levels.value = next
+                }
                 runCatching { writer?.write(floatBuf, n) }
                 recordedSamples += n
                 if (activeSession && session != null) {

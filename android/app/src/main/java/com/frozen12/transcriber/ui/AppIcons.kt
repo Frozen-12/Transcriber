@@ -2,6 +2,8 @@ package com.frozen12.transcriber.ui
 
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.addPathNodes
 import androidx.compose.ui.unit.dp
@@ -11,6 +13,22 @@ import androidx.compose.ui.unit.dp
  * библиотек и эмодзи. Цвет задаётся через tint у Icon.
  */
 object AppIcons {
+    private fun outline(name: String, data: String): ImageVector =
+        ImageVector.Builder(name, 24.dp, 24.dp, 24f, 24f).addPath(
+            pathData = addPathNodes(data), stroke = SolidColor(Color.Black),
+            strokeLineWidth = 1.8f, strokeLineCap = StrokeCap.Round, strokeLineJoin = StrokeJoin.Round,
+        ).build()
+
+    val Microphone by lazy { outline("Microphone", "M8,6a4,4 0 0,1 8,0v5a4,4 0 0,1 -8,0zM4.5,11a7.5,7.5 0 0,0 15,0M12,18.5V22M9,22h6") }
+    val Library by lazy { outline("Library", "M2,7Q2,4 5,4H9L12,7H19Q22,7 22,10V17Q22,20 19,20H5Q2,20 2,17ZM2,10H22") }
+    val Document by lazy { outline("Document", "M14,2H6Q4,2 4,4V20Q4,22 6,22H18Q20,22 20,20V8ZM14,2V8H20M8,12H16M8,16H13") }
+    val Levels by lazy { outline("Levels", "M3,10V14M7.5,6V18M12,2V22M16.5,8V16M21,10V14") }
+    val Controls by lazy { outline("Controls", "M3,7H6M12,7H21M6,7a3,3 0 1,0 6,0a3,3 0 1,0 -6,0M3,17H12M18,17H21M12,17a3,3 0 1,0 6,0a3,3 0 1,0 -6,0") }
+    val More by lazy { outline("More", "M5,12h0.7M11.65,12h0.7M18.3,12h0.7") }
+    val Info by lazy { outline("Info", "M2,12a10,10 0 1,0 20,0a10,10 0 1,0 -20,0M12,16v-5M12,7v0.3") }
+    val Layers by lazy { outline("Layers", "M2,7L12,2L22,7L12,12ZM2,12L12,17L22,12M2,17L12,22L22,17") }
+    val Copy by lazy { outline("Copy", "M8,10Q8,8 10,8H19Q21,8 21,10V20Q21,22 19,22H10Q8,22 8,20ZM15,4V3Q15,2 13,2H5Q3,2 3,4V14Q3,16 5,16") }
+
     private fun icon(name: String, pathData: String): ImageVector =
         ImageVector.Builder(
             name = name,
