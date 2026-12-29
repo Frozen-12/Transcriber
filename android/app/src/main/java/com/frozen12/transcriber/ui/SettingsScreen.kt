@@ -2,6 +2,8 @@ package com.frozen12.transcriber.ui
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -36,16 +38,18 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.frozen12.transcriber.engine.AiSummary
 import com.frozen12.transcriber.engine.DEFAULT_WHISPER_PROMPT
+import com.frozen12.transcriber.engine.PromptTemplates
 import com.frozen12.transcriber.engine.TranscriberModel
 
 @Composable
@@ -417,14 +421,27 @@ private fun AiSettingsCard(vm: AppViewModel, state: UiState) {
             }
         }
         Spacer(Modifier.height(12.dp))
-        Text("Промпт для саммари", color = Palette.fg, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+        Text("Шаблон промпта", color = Palette.fg, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+        Spacer(Modifier.height(6.dp))
+        PromptTemplatePicker(
+            currentId = state.aiPromptTemplate,
+            onPick = { id -> vm.selectAiPromptTemplate(id) },
+        )
+        val tpl = PromptTemplates.byId(state.aiPromptTemplate)
+        Spacer(Modifier.height(8.dp))
+        Text(
+            tpl?.hint ?: "Свой текст промпта — отредактируйте поле ниже.",
+            color = Palette.muted, fontSize = 13.sp, lineHeight = 19.sp,
+        )
+        Spacer(Modifier.height(10.dp))
+        Text("Промпт для саммари (можно отредактировать)", color = Palette.fg, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
         Spacer(Modifier.height(6.dp))
         OutlinedTextField(
             value = state.aiPrompt,
             onValueChange = { vm.setAiPrompt(it) },
             modifier = Modifier.fillMaxWidth(),
-            minLines = 3,
-            maxLines = 7,
+            minLines = 4,
+            maxLines = 10,
             textStyle = TextStyle(color = Palette.fg, fontSize = 15.sp, lineHeight = 22.sp),
             shape = RoundedCornerShape(14.dp),
             colors = appFieldColors(),
@@ -435,6 +452,84 @@ private fun AiSettingsCard(vm: AppViewModel, state: UiState) {
                 "В сеть уходит только распознанный текст — и только если саммари включено. Ключи хранятся в приватных настройках приложения на устройстве.",
             color = Palette.muted, fontSize = 13.sp, lineHeight = 19.sp,
         )
+    }
+}
+
+@Composable
+private fun PromptTemplatePicker(currentId: String, onPick: (String) -> Unit) {
+    var expanded by remember { mutableStateOf(false) }
+    val current = PromptTemplates.byId(currentId)
+    Box(Modifier.fillMaxWidth()) {
+        Row(
+            Modifier.fillMaxWidth().heightIn(min = 56.dp)
+                .clip(RoundedCornerShape(14.dp))
+                .background(Palette.panel2)
+                .border(1.dp, Palette.field, RoundedCornerShape(14.dp))
+                .clickable { expanded = true }
+                .padding(horizontal = 14.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text("Выберите ситуацию", color = Palette.muted, fontSize = 12.sp)
+                Text(
+                    current?.title ?: PromptTemplates.CUSTOM_TITLE,
+                    color = Palette.fg,
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Icon(
+                AppIcons.ChevronDown,
+                contentDescription = "Выбрать шаблон промпта",
+                tint = Palette.accent2,
+                modifier = Modifier.size(26.dp),
+            )
+        }
+        DropdownMenu(
+            expanded = expanded,
+            onDismissRequest = { expanded = false },
+            modifier = Modifier.heightIn(max = 460.dp).background(Palette.panel),
+            containerColor = Palette.panel,
+        ) {
+            PromptTemplates.ALL.forEach { t ->
+                DropdownMenuItem(
+                    text = {
+                        Column {
+                            Text(
+                                t.title,
+                                color = if (t.id == currentId) Palette.accent2 else Palette.fg,
+                                fontSize = 15.sp,
+                                fontWeight = if (t.id == currentId) FontWeight.SemiBold else FontWeight.Normal,
+                            )
+                            Text(t.hint, color = Palette.muted, fontSize = 12.sp, lineHeight = 16.sp)
+                        }
+                    },
+                    onClick = {
+                        onPick(t.id)
+                        expanded = false
+                    },
+                )
+            }
+            DropdownMenuItem(
+                text = {
+                    Column {
+                        Text(
+                            PromptTemplates.CUSTOM_TITLE,
+                            color = if (currentId == PromptTemplates.CUSTOM_ID) Palette.accent2 else Palette.fg,
+                            fontSize = 15.sp,
+                            fontWeight = if (currentId == PromptTemplates.CUSTOM_ID) FontWeight.SemiBold else FontWeight.Normal,
+                        )
+                        Text("Оставить текущий текст и редактировать вручную", color = Palette.muted, fontSize = 12.sp, lineHeight = 16.sp)
+                    }
+                },
+                onClick = {
+                    onPick(PromptTemplates.CUSTOM_ID)
+                    expanded = false
+                },
+            )
+        }
     }
 }
 
@@ -471,7 +566,7 @@ private fun AboutCard() {
     SectionCard {
         SectionLabel("О программе")
         Spacer(Modifier.height(8.dp))
-        Text("Умный диктофон · версия 1.3.0", color = Palette.fg, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+        Text("Умный диктофон · версия 1.5.0", color = Palette.fg, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
         Spacer(Modifier.height(6.dp))
         Text(
             "Запись с микрофона, импорт из Диктофона, распознавание и конспект. " +
@@ -481,6 +576,7 @@ private fun AboutCard() {
                 "(RNN-T E2E INT8 + Silero VAD).\n" +
                 "TinyASR — Telegram Messenger / dkaraush (GPL-3.0), libtinyasr.so.\n" +
                 "Whisper — OpenAI (MIT), движок whisper.cpp (MIT), libwhisperwrap.so; модели ggml от ggerganov/whisper.cpp.\n" +
+                "sherpa-onnx — k2-fsa (Apache-2.0), модели диаризации pyannote segmentation 3.0 (MIT) и CAM++ (Apache-2.0).\n" +
                 "Silero VAD — MIT.",
             color = Palette.muted,
             fontSize = 13.sp,

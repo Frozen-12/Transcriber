@@ -4,6 +4,7 @@ import com.frozen12.transcriber.audio.WavParser
 import com.frozen12.transcriber.engine.AiConfig
 import com.frozen12.transcriber.engine.AiSummary
 import com.frozen12.transcriber.engine.Formats
+import com.frozen12.transcriber.engine.PromptTemplates
 import com.frozen12.transcriber.engine.Segment
 import com.frozen12.transcriber.engine.SpeakerLabeler
 import com.frozen12.transcriber.engine.SpeakerSpan
@@ -352,6 +353,38 @@ class FeaturesJvmTest {
         assertEquals("План релиза", AiSummary.splitTopic("**Тема:** «План релиза»\n\nКонспект").first)
         assertEquals("Согласование бюджета 2026", AiSummary.sanitizeTopic("  Согласование: <бюджета> / 2026 * #  "))
         assertTrue(AiSummary.sanitizeTopic("а".repeat(100)).length <= 60)
+    }
+
+    @Test
+    fun promptTemplatesCoverSituations() {
+        val all = PromptTemplates.ALL
+        assertEquals("universal", all.first().id)
+        assertEquals(all.size, all.map { it.id }.toSet().size)
+        assertEquals(all.size, all.map { it.title }.toSet().size)
+        // универсальный шаблон — прежний промпт по умолчанию (совместимость с сохранёнными настройками)
+        assertEquals(AiSummary.DEFAULT_AI_PROMPT, PromptTemplates.ALL.first().prompt)
+        assertTrue(all.all { it.prompt.contains("Отвечай по-русски") && it.hint.isNotBlank() })
+        val ids = all.map { it.id }.toSet()
+        assertTrue(ids.containsAll(setOf("universal", "protocol", "followup", "dialogue", "boss", "client", "lecture", "tasks")))
+        val protocol = PromptTemplates.byId("protocol")!!
+        assertTrue(protocol.prompt.contains("протокол заседания"))
+        assertTrue(protocol.prompt.contains("Постановили"))
+        assertTrue(PromptTemplates.byId("followup")!!.prompt.contains("фоллоу-ап"))
+        assertTrue(PromptTemplates.byId("dialogue")!!.prompt.contains("нескольких собеседников"))
+        assertTrue(PromptTemplates.byId("boss")!!.prompt.contains("руководителем"))
+        // каждый шаблон — отдельный текст, чтобы выбор однозначно определялся по тексту промпта
+        assertEquals(all.size, all.map { it.prompt.trim() }.toSet().size)
+        for (t in all) {
+            assertEquals(t.id, PromptTemplates.idForPrompt(t.prompt))
+            assertEquals(t.id, PromptTemplates.resolve(t.id, t.prompt))
+        }
+        val custom = "Мой особый промпт"
+        assertEquals(PromptTemplates.CUSTOM_ID, PromptTemplates.idForPrompt(custom))
+        assertEquals(PromptTemplates.CUSTOM_ID, PromptTemplates.resolve("custom", PromptTemplates.byId("protocol")!!.prompt))
+        // сохранённый старый промпт без id шаблона определяется по тексту, изменённый — становится «своим»
+        assertEquals("protocol", PromptTemplates.resolve(null, protocol.prompt))
+        assertEquals("universal", PromptTemplates.resolve(null, AiSummary.DEFAULT_AI_PROMPT))
+        assertEquals(PromptTemplates.CUSTOM_ID, PromptTemplates.resolve("universal", custom))
     }
 
     @Test

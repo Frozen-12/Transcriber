@@ -534,6 +534,141 @@ def ai_prompt_with_topic(prompt: str) -> str:
     p = (prompt or "").strip()
     return (p + "\n\n" + TOPIC_INSTRUCTION) if p else TOPIC_INSTRUCTION
 
+
+# ----- готовые шаблоны промпта для ИИ-конспекта -----
+# (id, название, подсказка, текст промпта); тексты совпадают с Android-версией (PromptTemplates.kt)
+
+AI_PROMPT_STYLE_TAIL = (
+    "Отвечай по-русски. Не используй в выводе разделители \"*\", \"|\", \"#\". "
+    "Используй простые текстовые подзаголовки с двоеточием, без ## и ###."
+)
+
+DEFAULT_AI_PROMPT = (
+    "Сделай структурированный конспект: основные тезисы, принятые решения, "
+    "поручения с ответственными. " + AI_PROMPT_STYLE_TAIL
+)
+
+AI_PROMPT_TEMPLATES = [
+    (
+        "universal",
+        "Универсальный конспект",
+        "Основные тезисы, решения и поручения — подходит для большинства записей.",
+        DEFAULT_AI_PROMPT,
+    ),
+    (
+        "protocol",
+        "Протокол заседания",
+        "Официальный протокол для госорганов и совещаний: повестка дня, присутствовали, "
+        "слушали, постановили, поручения с ответственными и сроками.",
+        "Составь классический протокол заседания (совещания) в официально-деловом стиле, "
+        "от третьего лица, без разговорных выражений. Структура: Повестка дня: вопросы, "
+        "которые рассматривались; Присутствовали: перечисли участников (по именам из текста "
+        "или «Участник 1», «Участник 2»…), без домыслов; Слушали: по каждому вопросу — суть "
+        "доклада и основные выступления; Постановили (решили): чёткие решения по пунктам; "
+        "Поручения: что сделать — ответственный (если назван) — срок (если назван). "
+        "Не добавляй сведения, которых нет в тексте; если ответственный или срок не названы, "
+        "так и укажи. " + AI_PROMPT_STYLE_TAIL,
+    ),
+    (
+        "followup",
+        "Корпоративный фоллоу-ап",
+        "Короткие итоги встречи для команды или клиента: договорённости, задачи, риски, "
+        "следующие шаги.",
+        "Составь короткий корпоративный фоллоу-ап после встречи или созвона. Структура: "
+        "Итог встречи: 2–4 предложения о главном; Ключевые договорённости: список; Задачи: "
+        "что сделать — ответственный (если назван) — срок (если назван); Открытые вопросы "
+        "и риски: что осталось нерешённым; Следующие шаги: 2–5 пунктов. Пиши деловым, но "
+        "живым языком, короткими пунктами, пригодными для письма команде или клиенту. "
+        "Не выдумывай ответственных, сроки и факты. " + AI_PROMPT_STYLE_TAIL,
+    ),
+    (
+        "dialogue",
+        "Разговор собеседников",
+        "Для беседы нескольких человек: участники и их позиции, темы, мнения, итог — "
+        "без официоза и лишних поручений.",
+        "Это запись разговора нескольких собеседников. Составь понятный конспект разговора. "
+        "Структура: Участники и их позиции: кто участвовал и какую роль играл в разговоре "
+        "(по репликам «Участник 1», «Участник 2»… или по смыслу); Темы разговора: по каждой "
+        "теме — краткая суть обсуждения и к чему пришли; Мнения и договорённости: кто что "
+        "предложил, с чем согласились или поспорили; Итог: 2–3 предложения. Не превращай "
+        "разговор в официальный протокол и не придумывай поручений, которых не было. "
+        "Передавай смысл своими словами без дословной стенограммы. " + AI_PROMPT_STYLE_TAIL,
+    ),
+    (
+        "boss",
+        "Разговор с руководителем",
+        "Поручения руководителя, приоритеты, замечания и следующие шаги сотрудника.",
+        "Составь выжимку разговора сотрудника с руководителем. Структура: Поручения: "
+        "список «что нужно сделать — срок (если назван) — подробности», максимально точно "
+        "и без домыслов; Договорённости и приоритеты: о чём договорились, что важно и что "
+        "отложено; Замечания и риски: на что руководитель обратил внимание; Открытые вопросы: "
+        "что осталось неясным; Следующие шаги сотрудника: что сделать первым. Пиши кратко "
+        "и по делу, от лица сотрудника, который получил поручения. " + AI_PROMPT_STYLE_TAIL,
+    ),
+    (
+        "client",
+        "Переговоры с клиентом",
+        "Потребности клиента, обсуждение условий, возражения, договорённости и следующие шаги.",
+        "Составь итоги встречи или переговоров с клиентом (партнёром). Структура: Запрос "
+        "и потребности клиента; Что обсуждали: предложение, условия, сроки и цены — только "
+        "названные в тексте; Возражения и сомнения клиента; Договорённости; Следующие шаги "
+        "и ответственные; Риски и открытые вопросы. Пиши кратко и предметно, не придумывай "
+        "цифры, даты и обещания. " + AI_PROMPT_STYLE_TAIL,
+    ),
+    (
+        "lecture",
+        "Лекция или выступление",
+        "План, ключевые тезисы, термины, примеры и выводы выступления.",
+        "Составь конспект лекции или выступления. Структура: Тема и главная мысль; План "
+        "выступления: основные блоки; Ключевые тезисы: по пунктам с короткими пояснениями; "
+        "Термины и определения: важные понятия; Примеры: приведённые в выступлении; Выводы "
+        "и рекомендации; Вопросы и ответы: если обсуждались. Сохраняй логику изложения, "
+        "сокращай воду и не добавляй факты от себя. " + AI_PROMPT_STYLE_TAIL,
+    ),
+    (
+        "tasks",
+        "Только поручения и задачи",
+        "Без пересказа разговора: список задач с ответственными и сроками, договорённости, "
+        "контрольные точки.",
+        "Выдели из разговора только поручения, задачи и договорённости — без пересказа "
+        "всего разговора. Структура: Поручения и задачи: список «что сделать — ответственный "
+        "(если назван) — срок (если назван) — контекст/детали»; Договорённости: о чём именно "
+        "договорились; Сроки и контрольные точки: все упомянутые даты и дедлайны; Открытые "
+        "вопросы: что требует уточнения. Если поручений и задач нет, так и напиши. "
+        "Не придумывай задачи, ответственных и сроки. " + AI_PROMPT_STYLE_TAIL,
+    ),
+]
+AI_PROMPT_CUSTOM_LABEL = "Свой промпт"
+
+
+def ai_prompt_template_by_id(tid):
+    for t in AI_PROMPT_TEMPLATES:
+        if t[0] == tid:
+            return t
+    return None
+
+
+def ai_prompt_template_id_for(prompt):
+    """id шаблона, текст которого совпадает с промптом, иначе 'custom'."""
+    p = str(prompt or "").strip()
+    for t in AI_PROMPT_TEMPLATES:
+        if t[3].strip() == p:
+            return t[0]
+    return "custom"
+
+
+def resolve_ai_template(saved_id, prompt):
+    """Восстановить выбранный шаблон: сохранённый 'custom' остаётся 'custom', иначе
+    проверяем совпадение текста с шаблоном и при расхождении ищем совпадение."""
+    if saved_id == "custom":
+        return "custom"
+    p = str(prompt or "").strip()
+    t = ai_prompt_template_by_id(saved_id)
+    if t and t[3].strip() == p:
+        return t[0]
+    return ai_prompt_template_id_for(p)
+
+
 def move_to_project(paths, project_dir):
     """Перенести файлы в папку проекта.
     Возвращает ({старый путь: новый путь}, [(путь, ошибка), ...]).
@@ -1310,10 +1445,6 @@ def run_gui():
     KIMI_MODELS = ["kimi-for-coding", "kimi-for-coding-highspeed",
                    "k3.1-pro", "k3.1-pro-highspeed", "k3", "k3-256k"]
 
-    DEFAULT_AI_PROMPT = ("Сделай структурированный конспект: основные тезисы, принятые решения, "
-                         "поручения с ответственными. Отвечай по-русски. Не используй в выводе "
-                         "разделители \"*\", \"|\", \"#\". Используй простые текстовые подзаголовки "
-                         "с двоеточием, без ## и ###.")
     DEFAULT_WHISPER_PROMPT = ("DevOps, CI/CD, Kubernetes, K8s, Docker, Helm, Terraform, Ansible, "
                               "Jenkins, GitLab, GitHub, Git, ArgoCD, Prometheus, Grafana, Alertmanager, "
                               "Loki, ELK, Elasticsearch, Kibana, Kafka, RabbitMQ, Nginx, Traefik, HAProxy, "
@@ -1323,7 +1454,14 @@ def run_gui():
                               "Yandex Cloud, Selectel, VK Cloud, 1С, Битрикс24, amoCRM, ELMA365, Kaiten, "
                               "Jira, Confluence, Notion, SLA, on-call")
     AI_PRESETS = {"Kimi CLI": "kimi --print", "Ollama": "ollama run llama3.1", "Своя команда": ""}
-    ai_prompt_text = {"v": cfg.get("ai_prompt") or DEFAULT_AI_PROMPT}
+    _saved_prompt = cfg.get("ai_prompt") or DEFAULT_AI_PROMPT
+    _saved_tid = resolve_ai_template(cfg.get("ai_prompt_template") or "", _saved_prompt)
+    _saved_tpl = ai_prompt_template_by_id(_saved_tid)
+    ai_prompt_text = {"v": _saved_prompt}
+    ai_template_id = {"v": _saved_tid}
+    v_prompt_tpl = tk.StringVar(value=(_saved_tpl[1] if _saved_tpl else AI_PROMPT_CUSTOM_LABEL))
+    v_tpl_hint = tk.StringVar(value=(_saved_tpl[2] if _saved_tpl else
+                                     "Свой текст промпта — отредактируйте поле ниже."))
     whisper_prompt_text = {"v": cfg.get("whisper_prompt") or DEFAULT_WHISPER_PROMPT}
 
     DEV_MAP = {"Авто": "auto", "Видеокарта": "cuda", "Процессор": "cpu"}
@@ -1356,7 +1494,8 @@ def run_gui():
                 "oc_conn": v_oc_conn.get(), "oc_url": v_oc_url.get().strip(),
                 "oc_variant": v_oc_variant.get().strip(),
                 "go_model": v_go_model.get().strip(), "go_effort": v_go_effort.get().strip(),
-                "ai_prompt": ai_prompt_text["v"], "whisper_prompt": whisper_prompt_text["v"],
+                "ai_prompt": ai_prompt_text["v"], "ai_prompt_template": ai_template_id["v"],
+                "whisper_prompt": whisper_prompt_text["v"],
                 "measured": state["measured"],
                 "last_dir": state.get("last_dir") or "",
                 "window_size": state.get("window_size") or "1380x980",
@@ -1429,6 +1568,10 @@ def run_gui():
         def close_settings():
             state["settings_size"] = f"{win.winfo_width()}x{win.winfo_height()}"
             ai_prompt_text["v"] = txt_prompt.get("1.0", "end").strip()
+            if ai_template_id["v"] != "custom":
+                _t = ai_prompt_template_by_id(ai_template_id["v"])
+                if not _t or _t[3].strip() != ai_prompt_text["v"]:
+                    ai_template_id["v"] = ai_prompt_template_id_for(ai_prompt_text["v"])
             whisper_prompt_text["v"] = txt_whisper.get("1.0", "end").strip()
             for _k in ("go_model_box_real", "upd_go_efforts", "refresh_go_state"):
                 state[_k] = None  # виджеты уничтожаются — poll их трогать не должен
@@ -1851,10 +1994,68 @@ def run_gui():
                   text="Ответ сохранится в файл <имя>.ai.txt и переедет в папку проекта вместе с остальными"
                   ).pack(anchor="w", pady=(S["s"], S["s"]))
 
-        ttk.Label(frame, text="Промпт:", style="CardKicker.TLabel").pack(anchor="w")
-        p_holder, txt_prompt = scrolled_text(frame, 4)
+        ttk.Label(frame, text="Шаблон промпта:", style="CardKicker.TLabel").pack(anchor="w")
+        cb_prompt_tpl = ttk.Combobox(
+            frame, textvariable=v_prompt_tpl, state="readonly", width=52,
+            values=[t[1] for t in AI_PROMPT_TEMPLATES] + [AI_PROMPT_CUSTOM_LABEL])
+        cb_prompt_tpl.pack(anchor="w", pady=(S["xs"], S["xs"]))
+        ttk.Label(frame, style="CardMuted.TLabel", justify="left", wraplength=640,
+                  textvariable=v_tpl_hint).pack(anchor="w", pady=(0, S["s"]))
+
+        ttk.Label(frame, text="Промпт (можно отредактировать):", style="CardKicker.TLabel").pack(anchor="w")
+        p_holder, txt_prompt = scrolled_text(frame, 6)
         p_holder.pack(fill="x", pady=(S["xs"], S["m"]))
+        _prompt_busy = [False]
         txt_prompt.insert("1.0", ai_prompt_text["v"])
+        txt_prompt.edit_modified(False)
+
+        def _set_tpl_hint(tid):
+            t = ai_prompt_template_by_id(tid)
+            v_tpl_hint.set(t[2] if t else "Свой текст промпта — отредактируйте поле ниже.")
+
+        def _on_tpl_change(*_):
+            label = v_prompt_tpl.get()
+            t = next((x for x in AI_PROMPT_TEMPLATES if x[1] == label), None)
+            if not t:
+                ai_template_id["v"] = "custom"
+                _set_tpl_hint("custom")
+                save_cfg()
+                return
+            ai_template_id["v"] = t[0]
+            _set_tpl_hint(t[0])
+            _prompt_busy[0] = True
+            txt_prompt.delete("1.0", "end")
+            txt_prompt.insert("1.0", t[3])
+            txt_prompt.edit_modified(False)
+            ai_prompt_text["v"] = t[3]
+            _prompt_busy[0] = False
+            save_cfg()
+
+        def _on_prompt_edit(*_):
+            if _prompt_busy[0]:
+                return
+            if not txt_prompt.edit_modified():
+                return
+            txt_prompt.edit_modified(False)
+            cur = txt_prompt.get("1.0", "end").strip()
+            ai_prompt_text["v"] = cur
+            tid = ai_prompt_template_id_for(cur)
+            ai_template_id["v"] = tid
+            t = ai_prompt_template_by_id(tid)
+            v_prompt_tpl.set(t[1] if t else AI_PROMPT_CUSTOM_LABEL)
+            _set_tpl_hint(tid)
+
+        cb_prompt_tpl.bind("<<ComboboxSelected>>", _on_tpl_change)
+        txt_prompt.bind("<<Modified>>", _on_prompt_edit)
+
+        def _tpl_wheel(e):
+            # колесо над списком шаблонов прокручивает настройки, а не меняет выбранный шаблон
+            canvas.yview_scroll(int(-1 * (e.delta / 120)), "units")
+            return "break"
+
+        cb_prompt_tpl.bind("<MouseWheel>", _tpl_wheel)
+        cb_prompt_tpl.bind("<Button-4>", lambda e: (canvas.yview_scroll(-3, "units"), "break")[1])
+        cb_prompt_tpl.bind("<Button-5>", lambda e: (canvas.yview_scroll(3, "units"), "break")[1])
 
         win.protocol("WM_DELETE_WINDOW", close_settings)
         _sg = (state.get("settings_size") or "760x820").lower().split("x", 1)

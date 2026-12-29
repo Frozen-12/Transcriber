@@ -20,6 +20,7 @@ import com.frozen12.transcriber.engine.Formats
 import com.frozen12.transcriber.engine.GigaAmEngine
 import com.frozen12.transcriber.engine.ModelFiles
 import com.frozen12.transcriber.engine.ModelStore
+import com.frozen12.transcriber.engine.PromptTemplates
 import com.frozen12.transcriber.engine.Segment
 import com.frozen12.transcriber.engine.SpeakerLabeler
 import com.frozen12.transcriber.engine.TinyAsrEngine
@@ -126,6 +127,8 @@ data class UiState(
     val aiServerKey: String = "",
     val aiServerModel: String = "",
     val aiPrompt: String = AiSummary.DEFAULT_AI_PROMPT,
+    /** Выбранный шаблон промпта: id из PromptTemplates или "custom". */
+    val aiPromptTemplate: String = PromptTemplates.DEFAULT_ID,
     val aiGoModels: List<String> = AiSummary.GO_MODELS_DEFAULT,
     val aiKimiModels: List<String> = AiSummary.KIMI_MODELS,
     val aiServerModels: List<String> = emptyList(),
@@ -160,6 +163,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     init {
         val model = runCatching { TranscriberModel.valueOf(prefs.getString("model", "GIGAAM")!!) }
             .getOrDefault(TranscriberModel.GIGAAM)
+        val savedPrompt = prefs.getString("ai_prompt", AiSummary.DEFAULT_AI_PROMPT) ?: AiSummary.DEFAULT_AI_PROMPT
+        val savedTemplate = PromptTemplates.resolve(prefs.getString("ai_template", null), savedPrompt)
         _state.update {
             it.copy(
                 model = model,
@@ -181,7 +186,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 aiServerUrl = prefs.getString("ai_server_url", "") ?: "",
                 aiServerKey = prefs.getString("ai_server_key", "") ?: "",
                 aiServerModel = prefs.getString("ai_server_model", "") ?: "",
-                aiPrompt = prefs.getString("ai_prompt", AiSummary.DEFAULT_AI_PROMPT) ?: AiSummary.DEFAULT_AI_PROMPT,
+                aiPrompt = savedPrompt,
+                aiPromptTemplate = savedTemplate,
                 aiGoModels = loadList("ai_go_models", AiSummary.GO_MODELS_DEFAULT),
                 aiKimiModels = loadList("ai_kimi_models", AiSummary.KIMI_MODELS),
                 aiServerModels = loadList("ai_server_models", emptyList()),
@@ -354,8 +360,23 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun setAiPrompt(v: String) {
+        val tpl = PromptTemplates.idForPrompt(v)
         setStr("ai_prompt", v)
-        _state.update { it.copy(aiPrompt = v) }
+        setStr("ai_template", tpl)
+        _state.update { it.copy(aiPrompt = v, aiPromptTemplate = tpl) }
+    }
+
+    /** Выбрать готовый шаблон промпта (подставляет его текст) или "custom" (оставить текст как есть). */
+    fun selectAiPromptTemplate(id: String) {
+        val t = PromptTemplates.byId(id)
+        if (t == null) {
+            setStr("ai_template", PromptTemplates.CUSTOM_ID)
+            _state.update { it.copy(aiPromptTemplate = PromptTemplates.CUSTOM_ID) }
+            return
+        }
+        setStr("ai_prompt", t.prompt)
+        setStr("ai_template", t.id)
+        _state.update { it.copy(aiPrompt = t.prompt, aiPromptTemplate = t.id) }
     }
 
     /** Запросить у провайдера список доступных моделей (для раскрывающегося списка). */
