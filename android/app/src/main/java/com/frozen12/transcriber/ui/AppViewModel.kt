@@ -1,0 +1,498 @@
+package com.frozen12.transcriber.ui
+
+import android.app.Application
+import android.content.Context
+import android.content.Intent
+import android.media.MediaMetadataRetriever
+import android.net.Uri
+import android.provider.OpenableColumns
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.frozen12.transcriber.audio.AudioDecoder
+import com.frozen12.transcriber.engine.Formats
+import com.frozen12.transcriber.engine.GigaAmEngine
+import com.frozen12.transcriber.engine.ModelStore
+import com.frozen12.transcriber.engine.Segment
+import com.frozen12.transcriber.engine.TinyAsrEngine
+import com.frozen12.transcriber.engine.TranscriberModel
+import com.frozen12.transcriber.export.ResultExporter
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import java.io.File
+import java.util.concurrent.atomic.AtomicLong
+import kotlin.math.max
+
+enum class ItemStatus { PENDING, PROCESSING, DONE, ERROR, SKIPPED }
+
+data class QueueItem(
+    val id: Long,
+    val uri: Uri,
+    val name: String,
+    val durationSec: Double? = null,
+    val progress: Float = 0f,
+    val status: ItemStatus = ItemStatus.PENDING,
+    val estSec: Double? = null,
+    val realSec: Double? = null,
+    val error: String? = null,
+    val txtFile: String? = null,
+    val srtFile: String? = null,
+    val resultText: String? = null,
+    val srtText: String? = null,
+)
+
+data class UiState(
+    val model: TranscriberModel = TranscriberModel.GIGAAM,
+    val language: String = "ru", // ru / en / auto
+    val srt: Boolean = false,
+    val structured: Boolean = true,
+    val items: List<QueueItem> = emptyList(),
+    val busy: Boolean = false,
+    val stopRequested: Boolean = false,
+    val downloading: Boolean = false,
+    val status: String = "Готов к работе",
+    val downloadProgress: Float? = null,
+    val modelReady: Map<TranscriberModel, Boolean> = emptyMap(),
+    val modelSize: Map<TranscriberModel, Long> = emptyMap(),
+    val resultItemId: Long? = null,
+    val showSettings: Boolean = false,
+)
+
+class AppViewModel(app: Application) : AndroidViewModel(app) {
+    private val prefs = app.getSharedPreferences("transcriber", Context.MODE_PRIVATE)
+    private val store = ModelStore(File(app.filesDir, "models"))
+    private val _state = MutableStateFlow(UiState())
+    val state: StateFlow<UiState> = _state
+
+    private var giga: GigaAmEngine? = null
+    private var tiny: TinyAsrEngine? = null
+    private val nextId = AtomicLong(1)
+    private var processJob: Job? = null
+    private var downloadJob: Job? = null
+
+    init {
+        val model = runCatching { TranscriberModel.valueOf(prefs.getString("model", "GIGAAM")!!) }
+            .getOrDefault(TranscriberModel.GIGAAM)
+        val lang = prefs.getString("language", "ru") ?: "ru"
+        _state.update {
+            it.copy(
+                model = model,
+                language = lang,
+                srt = prefs.getBoolean("srt", false),
+                structured = prefs.getBoolean("structured", true),
+            )
+        }
+        refreshModels()
+    }
+
+    private fun refreshModels() {
+        _state.update {
+            it.copy(
+                modelReady = mapOf(
+                    TranscriberModel.GIGAAM to store.gigaamReady(),
+                    TranscriberModel.TINYASR to store.tinyasrReady(),
+                ),
+                modelSize = mapOf(
+                    TranscriberModel.GIGAAM to store.gigaamSize(),
+                    TranscriberModel.TINYASR to store.tinyasrSize(),
+                ),
+            )
+        }
+    }
+
+    // ---------- настройки ----------
+
+    fun setModel(m: TranscriberModel) {
+        if (_state.value.busy) return
+        prefs.edit().putString("model", m.name).apply()
+        _state.update { it.copy(model = m) }
+        refreshEstimate()
+    }
+
+    fun setLanguage(v: String) {
+        if (_state.value.busy) return
+        prefs.edit().putString("language", v).apply()
+        _state.update { it.copy(language = v) }
+    }
+
+    fun setSrt(v: Boolean) {
+        prefs.edit().putBoolean("srt", v).apply()
+        _state.update { it.copy(srt = v) }
+    }
+
+    fun setStructured(v: Boolean) {
+        prefs.edit().putBoolean("structured", v).apply()
+        _state.update { it.copy(structured = v) }
+    }
+
+    fun setShowSettings(v: Boolean) {
+        _state.update { it.copy(showSettings = v) }
+    }
+
+    fun openResult(id: Long) {
+        _state.update { it.copy(resultItemId = id) }
+    }
+
+    fun closeResult() {
+        _state.update { it.copy(resultItemId = null) }
+    }
+
+    // ---------- оценка времени ----------
+
+    private fun speedKey(m: TranscriberModel) = "speed_${m.name}"
+
+    private fun speedFor(m: TranscriberModel): Double {
+        val saved = prefs.getFloat(speedKey(m), 0f).toDouble()
+        if (saved > 0) return saved
+        return if (m == TranscriberModel.TINYASR) 50.0 else 20.0
+    }
+
+    private fun estimate(m: TranscriberModel, dur: Double?): Double? {
+        if (dur == null) return null
+        return dur / speedFor(m) + 1.0
+    }
+
+    private fun refreshEstimate() {
+        val m = _state.value.model
+        _state.update { st ->
+            st.copy(items = st.items.map { item ->
+                if (item.status == ItemStatus.PENDING) item.copy(estSec = estimate(m, item.durationSec)) else item
+            })
+        }
+    }
+
+    private fun calibrate(m: TranscriberModel, dur: Double, realSec: Double) {
+        if (dur <= 0 || realSec <= 0) return
+        val fNew = (dur / max(realSec - 0.5, 0.5)).coerceIn(1.0, 500.0)
+        val old = prefs.getFloat(speedKey(m), 0f)
+        val merged = if (old > 0f) (old + fNew) / 2.0 else fNew
+        prefs.edit().putFloat(speedKey(m), merged.toFloat()).apply()
+    }
+
+    // ---------- добавление файлов ----------
+
+    fun addFiles(uris: List<Uri>) {
+        if (uris.isEmpty()) return
+        viewModelScope.launch(Dispatchers.IO) {
+            val ctx = getApplication<Application>()
+            val added = ArrayList<QueueItem>()
+            var skipped = 0
+            for (uri in uris) {
+                try {
+                    ctx.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                } catch (_: Exception) {
+                }
+                var name: String? = null
+                try {
+                    ctx.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                        if (c.moveToFirst()) {
+                            val ni = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                            if (ni >= 0 && !c.isNull(ni)) name = c.getString(ni)
+                        }
+                    }
+                } catch (e: Exception) {
+                    android.util.Log.w("Transcriber", "query display name: ${e.message}")
+                }
+                if (name.isNullOrBlank()) {
+                    try {
+                        ctx.contentResolver.query(uri, null, null, null, null)?.use { c ->
+                            if (c.moveToFirst()) {
+                                val ni = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                                if (ni >= 0 && !c.isNull(ni)) name = c.getString(ni)
+                            }
+                        }
+                    } catch (e: Exception) {
+                        android.util.Log.w("Transcriber", "query display name (all): ${e.message}")
+                    }
+                }
+                var display = name?.takeIf { it.isNotBlank() }
+                    ?: (uri.lastPathSegment?.substringAfterLast('/') ?: "audio")
+                var dot = display.lastIndexOf('.')
+                if (dot < 0) {
+                    // имя без расширения (например, content://media/.../<id>) — берём по MIME-типу
+                    val mime = try {
+                        ctx.contentResolver.getType(uri)
+                    } catch (_: Exception) {
+                        null
+                    }
+                    val ext = MIME_EXT[mime] ?: MIME_EXT[mime?.substringBefore(';')?.trim()]
+                    if (ext != null) {
+                        display += ext
+                        dot = display.lastIndexOf('.')
+                    }
+                }
+                val ext = if (dot >= 0) display.substring(dot).lowercase() else ""
+                if (ext !in MEDIA_EXT) {
+                    skipped++
+                    continue
+                }
+                if (_state.value.items.any { it.uri == uri }) continue
+                val dur = probeDuration(ctx, uri)
+                val m = _state.value.model
+                added.add(
+                    QueueItem(
+                        id = nextId.getAndIncrement(), uri = uri, name = display,
+                        durationSec = dur, estSec = estimate(m, dur),
+                    )
+                )
+            }
+            when {
+                added.isNotEmpty() -> {
+                    _state.update { it.copy(items = it.items + added) }
+                    val extra = if (skipped > 0) " (пропущено: $skipped)" else ""
+                    _state.update { it.copy(status = "Добавлено файлов: ${added.size}$extra") }
+                }
+                skipped > 0 -> _state.update { it.copy(status = "Файлы не добавлены — неподдерживаемый формат") }
+                else -> _state.update { it.copy(status = "Файлы не выбраны") }
+            }
+        }
+    }
+
+    private fun probeDuration(ctx: Context, uri: Uri): Double? {
+        val mmr = MediaMetadataRetriever()
+        return try {
+            mmr.setDataSource(ctx, uri)
+            val ms = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull()
+            if (ms != null && ms > 0) ms / 1000.0 else null
+        } catch (_: Exception) {
+            null
+        } finally {
+            runCatching { mmr.release() }
+        }
+    }
+
+    // ---------- очередь ----------
+
+    fun removeItem(id: Long) {
+        _state.update { st ->
+            if (st.items.any { it.id == id && it.status == ItemStatus.PROCESSING }) st
+            else st.copy(items = st.items.filterNot { it.id == id }, resultItemId = if (st.resultItemId == id) null else st.resultItemId)
+        }
+    }
+
+    fun clearFinished() {
+        _state.update { st -> st.copy(items = st.items.filterNot { it.status == ItemStatus.DONE }) }
+    }
+
+    fun requestStop() {
+        if (_state.value.busy) _state.update { it.copy(stopRequested = true) }
+    }
+
+    private fun updateItem(id: Long, transform: (QueueItem) -> QueueItem) {
+        _state.update { st ->
+            st.copy(items = st.items.map { if (it.id == id) transform(it) else it })
+        }
+    }
+
+    private fun langArg(v: String): String? = when (v) {
+        "ru" -> "ru"
+        "en" -> "en"
+        else -> null // «Авто» — TinyASR определит язык (tinylid)
+    }
+
+    // ---------- загрузка моделей ----------
+
+    private fun ensureEngine(model: TranscriberModel) {
+        when (model) {
+            TranscriberModel.GIGAAM -> {
+                if (giga != null) return
+                if (tiny != null) {
+                    tiny?.close(); tiny = null
+                }
+                store.ensureGigaam(
+                    status = { s -> _state.update { it.copy(status = s) } },
+                    progress = { p -> _state.update { it.copy(downloadProgress = p) } },
+                )
+                _state.update { it.copy(downloadProgress = null, status = "Загрузка GigaAM-v4…") }
+                val pre = getApplication<Application>().assets.open("gigaam_v4.onnx").use { it.readBytes() }
+                giga = GigaAmEngine(store.gigaamDir, pre, store.vadDir)
+                refreshModels()
+            }
+            TranscriberModel.TINYASR -> {
+                if (tiny != null) return
+                if (giga != null) {
+                    giga?.close(); giga = null
+                }
+                store.ensureTinyAsr(
+                    status = { s -> _state.update { it.copy(status = s) } },
+                    progress = { p -> _state.update { it.copy(downloadProgress = p) } },
+                )
+                _state.update { it.copy(downloadProgress = null, status = "Загрузка TinyASR…") }
+                val eng = TinyAsrEngine(store.tinyasrDir)
+                try {
+                    eng.ensure { s -> _state.update { it.copy(status = s) } }
+                } catch (e: Exception) {
+                    eng.close()
+                    throw e
+                }
+                tiny = eng
+                refreshModels()
+            }
+        }
+    }
+
+    /** Заранее скачать модель (кнопка «Скачать» в настройках). */
+    fun downloadModel(model: TranscriberModel) {
+        if (_state.value.busy || downloadJob?.isActive == true) return
+        downloadJob = viewModelScope.launch(Dispatchers.IO) {
+            _state.update { it.copy(downloading = true, downloadProgress = 0f, status = "Подготовка к загрузке…") }
+            try {
+                when (model) {
+                    TranscriberModel.GIGAAM -> store.ensureGigaam(
+                        status = { s -> _state.update { it.copy(status = s) } },
+                        progress = { p -> _state.update { it.copy(downloadProgress = p) } },
+                    )
+                    TranscriberModel.TINYASR -> store.ensureTinyAsr(
+                        status = { s -> _state.update { it.copy(status = s) } },
+                        progress = { p -> _state.update { it.copy(downloadProgress = p) } },
+                    )
+                }
+                _state.update { it.copy(status = "Модель ${model.title} скачана") }
+            } catch (e: Exception) {
+                _state.update { it.copy(status = e.message ?: "Ошибка загрузки") }
+            } finally {
+                _state.update { it.copy(downloading = false, downloadProgress = null) }
+                refreshModels()
+            }
+        }
+    }
+
+    fun deleteModel(model: TranscriberModel) {
+        if (_state.value.busy || _state.value.downloading) return
+        // выгрузить движок, если он в памяти
+        if (model == TranscriberModel.GIGAAM) {
+            giga?.close(); giga = null
+            store.deleteGigaam()
+        } else {
+            tiny?.close(); tiny = null
+            store.deleteTinyAsr()
+        }
+        refreshModels()
+        _state.update { it.copy(status = "Модель ${model.title} удалена") }
+    }
+
+    // ---------- обработка ----------
+
+    fun startProcessing() {
+        val st = _state.value
+        if (st.busy || st.downloading) {
+            _state.update { it.copy(status = "Обработка уже идёт — дождитесь завершения") }
+            return
+        }
+        val pending = st.items.filter { it.status == ItemStatus.PENDING }
+        if (pending.isEmpty()) {
+            _state.update {
+                it.copy(
+                    status = if (st.items.isEmpty()) "Очередь пуста — добавьте файлы"
+                    else "Нет файлов в статусе «ожидает» — они уже обработаны или в работе"
+                )
+            }
+            return
+        }
+        _state.update { it.copy(busy = true, stopRequested = false, status = "Подготовка…") }
+        processJob = viewModelScope.launch(Dispatchers.IO) {
+            runQueue(pending.map { it.id })
+        }
+    }
+
+    private suspend fun runQueue(ids: List<Long>) {
+        try {
+            val modelAtStart = _state.value.model
+            ensureEngine(modelAtStart)
+            for (id in ids) {
+                if (_state.value.stopRequested) {
+                    updateItem(id) { it.copy(status = ItemStatus.SKIPPED, progress = 0f) }
+                    continue
+                }
+                val item = _state.value.items.firstOrNull { it.id == id } ?: continue
+                updateItem(id) { it.copy(status = ItemStatus.PROCESSING, progress = 0f, error = null) }
+                _state.update { it.copy(status = "Распознаю: ${item.name}") }
+                val t0 = System.currentTimeMillis()
+                try {
+                    val ctx = getApplication<Application>()
+                    val pcm = AudioDecoder.decode(ctx, item.uri)
+                    if (pcm.size < 1600) throw RuntimeException("Слишком короткая запись")
+                    val dur = pcm.size / 16000.0
+                    updateItem(id) { it.copy(durationSec = dur) }
+                    val segments: List<Segment> = if (tiny != null) {
+                        tiny!!.transcribe(pcm, langArg(_state.value.language)) { p ->
+                            updateItem(id) { it.copy(progress = p) }
+                        }
+                    } else {
+                        giga!!.transcribe(pcm) { p ->
+                            updateItem(id) { it.copy(progress = p) }
+                        }
+                    }
+                    val realSec = (System.currentTimeMillis() - t0) / 1000.0
+                    val structured = _state.value.structured
+                    val wantSrt = _state.value.srt
+                    val plain = Formats.plainText(segments)
+                    val txt = if (structured) Formats.structuredText(segments) else plain + "\n"
+                    val srtText = if (wantSrt) Formats.srt(segments) else null
+                    val base = item.name.substringBeforeLast('.', item.name)
+                    val txtPath = ResultExporter.saveToDownloads(ctx, base + ".txt", "text/plain", txt)
+                    val srtPath = srtText?.let {
+                        ResultExporter.saveToDownloads(ctx, base + ".srt", "application/x-subrip", it)
+                    }
+                    updateItem(id) {
+                        it.copy(
+                            status = ItemStatus.DONE, progress = 1f, realSec = realSec,
+                            txtFile = txtPath, srtFile = srtPath, resultText = txt, srtText = srtText,
+                        )
+                    }
+                    calibrate(modelAtStart, dur, realSec)
+                    _state.update { it.copy(status = "Готово: ${item.name}") }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    val msg = (e.message ?: e.javaClass.simpleName).take(180)
+                    updateItem(id) { it.copy(status = ItemStatus.ERROR, error = msg, progress = 0f) }
+                    _state.update { it.copy(status = "Ошибка: ${item.name} — $msg") }
+                }
+            }
+            _state.update { it.copy(status = "Обработка завершена") }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            _state.update { it.copy(status = "Ошибка: " + (e.message ?: e.javaClass.simpleName)) }
+        } finally {
+            _state.update { it.copy(busy = false, stopRequested = false, downloadProgress = null) }
+            refreshModels()
+            refreshEstimate()
+        }
+    }
+
+    override fun onCleared() {
+        super.onCleared()
+        processJob?.cancel()
+        runCatching { giga?.close() }
+        runCatching { tiny?.close() }
+    }
+
+    companion object {
+        val MIME_EXT = mapOf(
+            "audio/mp4" to ".m4a", "audio/x-m4a" to ".m4a", "audio/mp4a-latm" to ".m4a",
+            "video/mp4" to ".mp4", "audio/mpeg" to ".mp3", "audio/mp3" to ".mp3",
+            "audio/wav" to ".wav", "audio/x-wav" to ".wav", "audio/wave" to ".wav",
+            "audio/flac" to ".flac", "audio/x-flac" to ".flac", "audio/ogg" to ".ogg",
+            "audio/opus" to ".opus", "audio/webm" to ".webm", "video/webm" to ".webm",
+            "audio/aac" to ".aac", "audio/x-aac" to ".aac", "audio/3gpp" to ".3gp",
+            "video/3gpp" to ".3gp", "video/x-matroska" to ".mkv", "audio/x-matroska" to ".mka",
+            "video/quicktime" to ".mov", "audio/amr" to ".amr", "video/x-msvideo" to ".avi",
+            "video/x-ms-wmv" to ".wmv", "video/mpeg" to ".mpg", "audio/x-ms-wma" to ".wma",
+            "audio/aiff" to ".aiff", "audio/x-aiff" to ".aiff",
+        )
+
+        val MEDIA_EXT = setOf(
+            ".mp3", ".mp2", ".wav", ".m4a", ".m4b", ".aac", ".flac", ".ogg", ".opus", ".wma",
+            ".aiff", ".aif", ".caf", ".amr", ".ac3", ".mka", ".wv", ".ape",
+            ".mp4", ".m4v", ".mkv", ".avi", ".mov", ".webm", ".wmv", ".asf", ".flv", ".f4v",
+            ".mpg", ".mpeg", ".mpe", ".m2v", ".ts", ".mts", ".m2ts", ".m2t", ".3gp", ".3g2",
+            ".vob", ".ogv", ".rm", ".rmvb", ".divx", ".dv", ".mxf",
+        )
+    }
+}

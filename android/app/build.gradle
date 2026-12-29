@@ -1,0 +1,85 @@
+plugins {
+    alias(libs.plugins.android.application)
+    alias(libs.plugins.kotlin.compose)
+}
+
+android {
+    namespace = 'com.frozen12.transcriber'
+    compileSdk = 37
+    buildToolsVersion = '36.1.0'
+
+    defaultConfig {
+        applicationId 'com.frozen12.transcriber'
+        minSdk 29
+        targetSdk 37
+        versionCode 1
+        versionName '1.0.0'
+
+        ndk {
+            // libtinyasr.so собран для arm64-v8a и x86_64 (эмулятор)
+            abiFilters 'arm64-v8a', 'x86_64'
+        }
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled = false
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+
+    buildFeatures {
+        compose = true
+    }
+
+    packaging {
+        resources {
+            excludes += ['META-INF/AL2.0', 'META-INF/LGPL2.1', 'META-INF/INDEX.LIST', 'META-INF/DEPENDENCIES']
+        }
+    }
+
+    testOptions {
+        unitTests {
+            returnDefaultValues = true
+            all { test ->
+                test.systemProperty 'transcriber.test.data', System.getProperty('transcriber.test.data', '')
+                test.testLogging {
+                    showStandardStreams = true
+                    events 'passed', 'skipped', 'failed'
+                }
+            }
+        }
+    }
+}
+
+java {
+    toolchain {
+        languageVersion = JavaLanguageVersion.of(21)
+    }
+}
+
+dependencies {
+    implementation libs.androidx.core.ktx
+    implementation libs.androidx.activity.compose
+    implementation libs.androidx.lifecycle.runtime.ktx
+    implementation libs.androidx.lifecycle.viewmodel.compose
+    implementation platform(libs.androidx.compose.bom)
+    implementation libs.androidx.compose.ui
+    implementation libs.androidx.compose.ui.graphics
+    implementation libs.androidx.compose.foundation
+    implementation libs.androidx.compose.material3
+    implementation libs.androidx.compose.runtime
+    implementation libs.kotlinx.coroutines.android
+    implementation libs.onnxruntime.android
+    implementation('net.java.dev.jna:jna:5.19.1@aar')
+
+    testImplementation libs.junit
+    testImplementation libs.onnxruntime.jvm
+    testImplementation libs.jna
+    testImplementation libs.org.json
+}

@@ -1,0 +1,196 @@
+package com.frozen12.transcriber.engine
+
+import java.io.File
+import java.io.FileOutputStream
+import java.net.HttpURLConnection
+import java.net.URL
+import java.util.zip.GZIPInputStream
+
+/** Описание удалённого файла модели (имя на диске, имя .gz в репозитории и примерный размер). */
+data class RemoteFile(val name: String, val gzName: String? = null, val approxBytes: Long = 0)
+
+object ModelFiles {
+    // GigaAM-v4 e2e RNNT INT8 (istupakov/gigaam-v4-onnx) + Silero VAD (istupakov/silero-vad-onnx)
+    val gigaam = listOf(
+        RemoteFile("config.json", approxBytes = 1_000),
+        RemoteFile("v4_rnnt_encoder.int8.onnx", approxBytes = 238_100_000),
+        RemoteFile("v4_rnnt_e2e_decoder.int8.onnx", approxBytes = 2_150_000),
+        RemoteFile("v4_rnnt_e2e_joint.int8.onnx", approxBytes = 720_000),
+        RemoteFile("v4_rnnt_e2e_vocab.txt", approxBytes = 20_000),
+    )
+    const val GIGAAM_URL = "https://huggingface.co/istupakov/gigaam-v4-onnx/resolve/main/"
+    val vad = listOf(
+        RemoteFile("config.json", approxBytes = 100),
+        RemoteFile("silero_vad.onnx", approxBytes = 2_200_000),
+    )
+    const val VAD_URL = "https://huggingface.co/istupakov/silero-vad-onnx/resolve/main/"
+
+    // TinyASR en-ru-uk (модели TelegramMessenger/TinyASR)
+    val tinyasr = listOf(
+        RemoteFile("en-ru-uk.tzf", "en-ru-uk.tzf.gz", 33_400_935),
+        RemoteFile("silero_vad.onnx", "silero_vad.onnx.gz", 1_936_861),
+        RemoteFile("tinylid.bin", "tinylid.bin.gz", 3_877_996),
+        RemoteFile("tinypar.tpar", "tinypar.tpar.gz", 714_826),
+    )
+    val tinyasrUrls = listOf(
+        "https://huggingface.co/TelegramMessenger/TinyASR/resolve/main/models/",
+        "https://raw.githubusercontent.com/dkaraush/tinyasr/main/models/",
+    )
+}
+
+/** Хранение и загрузка моделей в filesDir/models (GigaAM, Silero VAD, TinyASR). */
+class ModelStore(val root: File) {
+    val gigaamDir = File(root, "gigaam")
+    val vadDir = File(root, "vad")
+    val tinyasrDir = File(root, "tinyasr")
+
+    private fun present(files: List<RemoteFile>, dir: File) =
+        files.all { val f = File(dir, it.name); f.isFile && f.length() > 0 }
+
+    fun gigaamReady(): Boolean = present(ModelFiles.gigaam, gigaamDir) && present(ModelFiles.vad, vadDir)
+    fun tinyasrReady(): Boolean = present(ModelFiles.tinyasr, tinyasrDir)
+
+    fun gigaamSize(): Long = sizeOf(gigaamDir) + sizeOf(vadDir)
+    fun tinyasrSize(): Long = sizeOf(tinyasrDir)
+    private fun sizeOf(dir: File): Long = dir.listFiles()?.filter { it.isFile }?.sumOf { it.length() } ?: 0L
+
+    fun deleteGigaam() {
+        gigaamDir.listFiles()?.forEach { it.delete() }
+        vadDir.listFiles()?.forEach { it.delete() }
+    }
+
+    fun deleteTinyAsr() {
+        tinyasrDir.listFiles()?.forEach { it.delete() }
+    }
+
+    @Synchronized
+    fun ensureGigaam(status: (String) -> Unit, progress: (Float) -> Unit = {}) {
+        downloadMissing(ModelFiles.gigaam, gigaamDir, listOf(ModelFiles.GIGAAM_URL), "GigaAM-v4", status, progress)
+        downloadMissing(ModelFiles.vad, vadDir, listOf(ModelFiles.VAD_URL), "Silero VAD", status, progress)
+    }
+
+    @Synchronized
+    fun ensureTinyAsr(status: (String) -> Unit, progress: (Float) -> Unit = {}) {
+        downloadMissing(ModelFiles.tinyasr, tinyasrDir, ModelFiles.tinyasrUrls, "TinyASR", status, progress)
+    }
+
+    private fun downloadMissing(
+        files: List<RemoteFile>,
+        dir: File,
+        baseUrls: List<String>,
+        label: String,
+        status: (String) -> Unit,
+        progress: (Float) -> Unit,
+    ) {
+        dir.mkdirs()
+        val todo = files.filter { val f = File(dir, it.name); !(f.isFile && f.length() > 0) }
+        if (todo.isEmpty()) {
+            progress(1f)
+            return
+        }
+        val totalExpected = todo.sumOf { it.approxBytes.coerceAtLeast(1L) }
+        var doneExpected = 0L
+        for ((idx, rf) in todo.withIndex()) {
+            val finalFile = File(dir, rf.name)
+            val remoteName = rf.gzName ?: rf.name
+            var ok = false
+            var lastErr: Exception? = null
+            for (base in baseUrls) {
+                for (attempt in 1..3) {
+                    val part = File(dir, rf.name + ".part")
+                    try {
+                        val num = idx + 1
+                        status("Скачивание $label: ${rf.name} ($num из ${todo.size})…")
+                        downloadOne(base + remoteName, part, rf, label, status) { frac ->
+                            val overall = (doneExpected + frac * rf.approxBytes) / totalExpected
+                            progress(overall.coerceIn(0f, 1f))
+                        }
+                        val tmp = File(dir, rf.name + ".tmp")
+                        if (rf.gzName != null) {
+                            GZIPInputStream(part.inputStream().buffered(1 shl 16)).use { gz ->
+                                FileOutputStream(tmp).use { out -> gz.copyTo(out, 1 shl 16) }
+                            }
+                            part.delete()
+                            if (!tmp.renameTo(finalFile)) {
+                                tmp.copyTo(finalFile, overwrite = true)
+                                tmp.delete()
+                            }
+                        } else {
+                            if (!part.renameTo(finalFile)) {
+                                part.copyTo(finalFile, overwrite = true)
+                                part.delete()
+                            }
+                        }
+                        ok = true
+                        break
+                    } catch (e: Exception) {
+                        lastErr = e
+                        part.delete()
+                        File(dir, rf.name + ".tmp").delete()
+                        if (attempt < 3) {
+                            status("Повтор загрузки ${rf.name} ($attempt из 2)…")
+                            Thread.sleep(1500L * attempt)
+                        }
+                    }
+                }
+                if (ok) break
+            }
+            if (!ok) {
+                throw RuntimeException(
+                    "Не удалось скачать $label (${rf.name}): ${lastErr?.message ?: "ошибка сети"}. " +
+                        "Проверьте интернет и повторите."
+                )
+            }
+            doneExpected += rf.approxBytes
+            progress((doneExpected.toFloat() / totalExpected).coerceIn(0f, 1f))
+        }
+        progress(1f)
+    }
+
+    private fun downloadOne(
+        url: String,
+        dst: File,
+        rf: RemoteFile,
+        label: String,
+        status: (String) -> Unit,
+        onFrac: (Float) -> Unit,
+    ) {
+        val conn = (URL(url).openConnection() as HttpURLConnection).apply {
+            connectTimeout = 30_000
+            readTimeout = 60_000
+            instanceFollowRedirects = true
+            setRequestProperty("User-Agent", "Transcriber-Android/1.0")
+        }
+        try {
+            val code = conn.responseCode
+            if (code != 200) throw RuntimeException("HTTP $code")
+            val total = conn.contentLengthLong
+            var got = 0L
+            var last = 0L
+            conn.inputStream.use { input ->
+                FileOutputStream(dst).use { out ->
+                    val buf = ByteArray(256 * 1024)
+                    while (true) {
+                        val r = input.read(buf)
+                        if (r < 0) break
+                        out.write(buf, 0, r)
+                        got += r
+                        if (total > 0) {
+                            onFrac(got.toFloat() / total)
+                            val now = System.currentTimeMillis()
+                            if (now - last > 500) {
+                                last = now
+                                status("Скачивание $label: ${rf.name} — ${got * 100 / total}%")
+                            }
+                        } else {
+                            onFrac(0f)
+                        }
+                    }
+                }
+            }
+            if (total > 0 && got != total) throw RuntimeException("скачано $got из $total байт")
+        } finally {
+            conn.disconnect()
+        }
+    }
+}

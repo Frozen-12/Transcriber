@@ -56,3 +56,7 @@ venv\Scripts\python -m PyInstaller --noconfirm --windowed --name Transcriber `
 Горячие клавиши: Ctrl+O — добавить файлы, Ctrl+Shift+O — добавить папку, Delete — убрать из очереди, Esc — закрыть настройки.
 
 Полное описание всех возможностей, настроек ИИ и решения проблем — в [инструкции для пользователя](docs/ИНСТРУКЦИЯ.md).
+
+## Android-версия
+
+В папке [`android/`](android/README.md) — аналог программы для телефона (Kotlin, Jetpack Compose, Android 10+): те же модели **GigaAM-v4** (ONNX Runtime) и **TinyASR** (`libtinyasr.so`), очередь файлов, выбор языка и форматов `.txt`/`.srt`, сохранение результатов в `Загрузки/Transcriber`, приём файлов через «Поделиться». Распознавание идёт локально на устройстве; модели скачиваются при первом использовании. Подробности, сборка APK и тесты — в [android/README.md](android/README.md).
