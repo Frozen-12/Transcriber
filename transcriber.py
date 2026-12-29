@@ -1,8 +1,8 @@
-# Транскрибатор – быстрый перевод аудио/видео в текст (faster-whisper, GPU).
+# Транскрибатор – быстрый перевод аудио/видео в текст (faster-whisper, Tiny ASR).
 # Выбор модели, файлы вручную или слежение за папкой, оценка времени,
 # перенос исходника и результатов в папку проекта, трей, автозапуск.
 
-import os, sys, json, time, threading, queue, shutil, ctypes, subprocess, traceback, uuid
+import os, sys, json, time, threading, queue, shutil, ctypes, subprocess, traceback, uuid, hashlib
 import urllib.request, urllib.error
 from pathlib import Path
 
@@ -97,7 +97,11 @@ MEDIA_EXT = {
     ".3gp", ".3g2", ".vob", ".ogv", ".rm", ".rmvb", ".divx", ".dv", ".mxf",
 }
 
-MODEL_LIST = ["large-v3-turbo", "large-v3", "distil-large-v3", "medium", "small", "base", "tiny"]
+MODEL_LIST = ["large-v3-turbo", "large-v3", "distil-large-v3", "medium", "small", "base", "tiny", "TinyASR"]
+TINYASR_NAME = "TinyASR"  # лёгкая модель TinyASR (процессор, ~40 МБ; языки en/ru/uk)
+
+def is_tinyasr(model_name) -> bool:
+    return model_name == TINYASR_NAME
 
 # примерная скорость распознавания, «во сколько раз быстрее длительности записи»
 # (после первого файла уточняется реальным замером на этом компьютере)
@@ -108,6 +112,7 @@ SPEED = {
     ("large-v3-turbo", "cpu"): 2.5, ("large-v3", "cpu"): 1.5,
     ("distil-large-v3", "cpu"): 3.0, ("medium", "cpu"): 5.0,
     ("small", "cpu"): 9.0, ("base", "cpu"): 15.0, ("tiny", "cpu"): 25.0,
+    ("TinyASR", "cpu"): 50.0,
 }
 OVERHEAD_S = 4.0  # накладные расходы на файл (открытие, VAD и т.п.)
 
@@ -765,8 +770,33 @@ class Engine:
     def __init__(self):
         self.model = None
         self.key = None
+        self.tiny = None   # TinyASR (если выбрана модель TinyASR)
 
     def ensure(self, model_name: str, device: str, status=print):
+        if is_tinyasr(model_name):
+            key = (model_name, "cpu")  # TinyASR работает только на процессоре
+            if self.tiny is not None and self.key == key:
+                return "cpu"
+            status("Загрузка TinyASR (процессор)… при первом запуске модель скачивается "
+                   "из интернета (~45 МБ)")
+            self.model = None   # освободить Whisper, если был загружен
+            if self.tiny is not None:
+                self.tiny.close()
+                self.tiny = None
+            from tinyasr_engine import TinyASR, tinyasr_model_dir
+            te = TinyASR(tinyasr_model_dir(BASE))
+            try:
+                te.ensure(status=status)
+            except Exception:
+                te.close()
+                raise
+            self.tiny = te
+            self.key = key
+            status("Модель готова")
+            return "cpu"
+        if self.tiny is not None:
+            self.tiny.close()
+            self.tiny = None
         dev = device
         if dev == "auto":
             dev = "cuda" if cuda_available() else "cpu"
@@ -793,6 +823,8 @@ class Engine:
         return dev
 
     def transcribe(self, path: Path, language, progress=None, prompt=None):
+        if self.tiny is not None:
+            return self.tiny.transcribe(path, language, progress=progress)
         segs, info = self.model.transcribe(
             str(path), language=language, beam_size=5, vad_filter=True,
             initial_prompt=prompt or None, condition_on_previous_text=False)
@@ -809,15 +841,17 @@ class Engine:
 # ---------- самопроверка без GUI: transcriber.py --selftest файл.wav ----------
 
 def selftest():
-    wav = Path(sys.argv[sys.argv.index("--selftest") + 1])
+    i = sys.argv.index("--selftest")
+    wav = Path(sys.argv[i + 1])
+    model = sys.argv[i + 2] if len(sys.argv) > i + 2 else "large-v3-turbo"
     eng = Engine()
-    dev = eng.ensure("large-v3-turbo", "auto")
+    dev = eng.ensure(model, "auto")
     t0 = time.time()
     segs = eng.transcribe(wav, "ru")
     dt = time.time() - t0
     dur = probe_duration(wav)
     text = " ".join(s[2] for s in segs)
-    res = (f"OK device={dev} duration={dur:.1f}s transcribe={dt:.1f}s\n{text}\n")
+    res = (f"OK model={model} device={dev} duration={dur:.1f}s transcribe={dt:.1f}s\n{text}\n")
     (BASE / "selftest_result.txt").write_text(res, encoding="utf-8")
     print(res)
 
@@ -1123,6 +1157,8 @@ def run_gui():
             pass
 
     def resolved_dev():
+        if is_tinyasr(v_model.get()):
+            return "cpu"  # TinyASR работает на процессоре
         d = DEV_MAP[v_dev.get()]
         if d == "auto":
             d = "cuda" if cuda_available() else "cpu"
@@ -1133,7 +1169,8 @@ def run_gui():
             return None
         key = f"{model}|{dev}"
         f = state["measured"].get(key) or SPEED.get((model, dev), 10.0)
-        return dur / f + OVERHEAD_S
+        overhead = 1.0 if is_tinyasr(model) else OVERHEAD_S
+        return dur / f + overhead
 
     def on_autostart_toggle():
         set_autostart(v_autostart.get())
@@ -2203,7 +2240,9 @@ def run_gui():
                     # уточняем калибровку скорости
                     if dur and dt > 0:
                         key = f"{opts['model']}|{dev}"
-                        f_new = dur / max(dt - OVERHEAD_S, 0.5)
+                        # у TinyASR почти нет накладных расходов на файл (модель уже в памяти)
+                        overhead = 0.5 if is_tinyasr(opts["model"]) else OVERHEAD_S
+                        f_new = dur / max(dt - overhead, 0.5)
                         old = state["measured"].get(key)
                         state["measured"][key] = round(f_new if old is None else (old + f_new) / 2, 2)
                         save_cfg()
