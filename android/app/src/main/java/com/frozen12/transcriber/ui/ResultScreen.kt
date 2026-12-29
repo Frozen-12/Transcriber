@@ -47,7 +47,7 @@ import com.frozen12.transcriber.export.ResultExporter
 fun ResultScreen(vm: AppViewModel, state: UiState, item: QueueItem) {
     BackHandler { vm.closeResult() }
     val ctx = LocalContext.current
-    val base = item.name.substringBeforeLast('.', item.name)
+    val base = item.resultBase()
     val hasAi = !item.aiText.isNullOrBlank()
     var tab by remember(item.id) { mutableStateOf(if (state.resultShowAi && hasAi) 1 else 0) }
     val showingAi = hasAi && tab == 1
@@ -59,7 +59,7 @@ fun ResultScreen(vm: AppViewModel, state: UiState, item: QueueItem) {
             .safeDrawingPadding()
             .padding(horizontal = 16.dp),
     ) {
-        TopBackBar(title = base, onBack = { vm.closeResult() }) {
+        TopBackBar(title = item.displayName(), onBack = { vm.closeResult() }) {
             AppIconButton(
                 icon = AppIcons.Share,
                 contentDescription = if (showingAi) "Поделиться саммари" else "Поделиться текстом",

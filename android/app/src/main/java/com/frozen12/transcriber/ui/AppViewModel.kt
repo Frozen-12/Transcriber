@@ -11,18 +11,25 @@ import androidx.lifecycle.viewModelScope
 import com.frozen12.transcriber.audio.AudioDecoder
 import com.frozen12.transcriber.engine.AiConfig
 import com.frozen12.transcriber.engine.AiSummary
+import com.frozen12.transcriber.engine.CancelSignal
 import com.frozen12.transcriber.engine.DEFAULT_WHISPER_PROMPT
 import com.frozen12.transcriber.engine.DeviceRecording
 import com.frozen12.transcriber.engine.DeviceRecordings
+import com.frozen12.transcriber.engine.DiarizationEngine
 import com.frozen12.transcriber.engine.Formats
 import com.frozen12.transcriber.engine.GigaAmEngine
+import com.frozen12.transcriber.engine.ModelFiles
 import com.frozen12.transcriber.engine.ModelStore
 import com.frozen12.transcriber.engine.Segment
+import com.frozen12.transcriber.engine.SpeakerLabeler
 import com.frozen12.transcriber.engine.TinyAsrEngine
 import com.frozen12.transcriber.engine.TranscriberModel
 import com.frozen12.transcriber.engine.WhisperEngine
 import com.frozen12.transcriber.export.ResultExporter
+import com.frozen12.transcriber.recorder.LocalRecording
+import com.frozen12.transcriber.recorder.LocalRecordings
 import com.frozen12.transcriber.recorder.RecorderController
+import com.frozen12.transcriber.recorder.RecordingPlayer
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -30,6 +37,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.max
@@ -61,18 +69,37 @@ data class QueueItem(
     val aiText: String? = null,
     val aiError: String? = null,
     val isRecording: Boolean = false,
+    /** Краткая тема встречи из саммари — добавляется в отображаемое имя и имена файлов результатов. */
+    val topic: String? = null,
 )
+
+/** Отображаемое имя: «Запись 2026-12-29 18-10-40 — Согласование бюджета.wav». */
+fun QueueItem.displayName(): String {
+    if (topic.isNullOrBlank()) return name
+    val dot = name.lastIndexOf('.')
+    return if (dot > 0) name.substring(0, dot) + " — " + topic + name.substring(dot)
+    else name + " — " + topic
+}
+
+/** Базовое имя файлов результатов (без расширения), с темой встречи, если она есть. */
+fun QueueItem.resultBase(): String {
+    val stem = name.substringBeforeLast('.', name)
+    return if (topic.isNullOrBlank()) stem else "$stem — $topic"
+}
 
 data class UiState(
     val model: TranscriberModel = TranscriberModel.GIGAAM,
     val language: String = "ru", // ru / en / auto
     val srt: Boolean = false,
     val structured: Boolean = true,
+    val diarization: Boolean = false,
     val whisperPrompt: String = DEFAULT_WHISPER_PROMPT,
     val items: List<QueueItem> = emptyList(),
     val busy: Boolean = false,
     val stopRequested: Boolean = false,
+    val stopNowRequested: Boolean = false,
     val downloading: Boolean = false,
+    val diarizationReady: Boolean = false,
     val status: String = "Готов к работе",
     val downloadProgress: Float? = null,
     val modelReady: Map<TranscriberModel, Boolean> = emptyMap(),
@@ -84,6 +111,8 @@ data class UiState(
     val recorder: RecorderController.State = RecorderController.State(),
     val liveTranscriptEnabled: Boolean = true,
     val autoProcessRecording: Boolean = true,
+    val recordings: List<LocalRecording> = emptyList(),
+    val player: RecordingPlayer.PlayerState = RecordingPlayer.PlayerState(),
     // ИИ-саммари
     val aiEnabled: Boolean = false,
     val aiProvider: String = "go", // go | kimi | server
@@ -124,6 +153,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private val nextId = AtomicLong(1)
     private var processJob: Job? = null
     private var downloadJob: Job? = null
+    @Volatile private var stopNow = false
+    @Volatile private var aiSignal: CancelSignal? = null
+    private val player: RecordingPlayer by lazy { RecordingPlayer(viewModelScope) }
 
     init {
         val model = runCatching { TranscriberModel.valueOf(prefs.getString("model", "GIGAAM")!!) }
@@ -134,6 +166,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 language = prefs.getString("language", "ru") ?: "ru",
                 srt = prefs.getBoolean("srt", false),
                 structured = prefs.getBoolean("structured", true),
+                diarization = prefs.getBoolean("diarization", false),
                 whisperPrompt = prefs.getString("whisper_prompt", DEFAULT_WHISPER_PROMPT) ?: DEFAULT_WHISPER_PROMPT,
                 liveTranscriptEnabled = prefs.getBoolean("live_transcript", true),
                 autoProcessRecording = prefs.getBoolean("auto_process_recording", true),
@@ -156,11 +189,15 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             )
         }
         refreshModels()
+        refreshRecordings()
         viewModelScope.launch {
             RecorderController.state.collect { st -> _state.update { it.copy(recorder = st) } }
         }
         viewModelScope.launch {
             RecorderController.finished.collect { fin -> onRecordingFinished(fin) }
+        }
+        viewModelScope.launch {
+            player.state.collect { ps -> _state.update { it.copy(player = ps) } }
         }
     }
 
@@ -181,6 +218,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             it.copy(
                 modelReady = TranscriberModel.entries.associateWith { m -> modelReady(m) },
                 modelSize = TranscriberModel.entries.associateWith { m -> modelSize(m) },
+                diarizationReady = store.diarizationReady(),
             )
         }
     }
@@ -212,6 +250,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun setStructured(v: Boolean) {
         prefs.edit().putBoolean("structured", v).apply()
         _state.update { it.copy(structured = v) }
+    }
+
+    fun setDiarization(v: Boolean) {
+        prefs.edit().putBoolean("diarization", v).apply()
+        _state.update { it.copy(diarization = v) }
     }
 
     fun setWhisperPrompt(v: String) {
@@ -476,6 +519,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun startRecording() {
         val st = _state.value
         if (st.busy || st.downloading || st.recorder.active || st.recorder.starting) return
+        runCatching { player.stop() }
         _state.update { it.copy(status = "Подготовка записи…") }
         viewModelScope.launch(Dispatchers.IO) {
             try {
@@ -523,8 +567,93 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             else -> "Запись готова: ${fin.name} (не удалось скопировать в «Загрузки»)"
         }
         _state.update { it.copy(items = it.items + item, status = saved) }
+        refreshRecordings()
         if (_state.value.autoProcessRecording && !_state.value.busy && !_state.value.downloading) {
             startProcessing()
+        }
+    }
+
+    // ---------- мои записи: проигрывание, переименование, удаление ----------
+
+    fun refreshRecordings() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val dir = LocalRecordings.dir(getApplication<Application>().filesDir)
+            val list = LocalRecordings.list(dir)
+            _state.update { it.copy(recordings = list) }
+        }
+    }
+
+    /** Включить/поставить на паузу запись с микрофона. */
+    fun togglePlayRecording(rec: LocalRecording) {
+        runCatching { player.toggle(rec.file) }
+    }
+
+    fun stopPlayer() {
+        runCatching { player.stop() }
+    }
+
+    /** Переименовать запись (файл в приватной папке + копию в «Загрузки/Transcriber»). */
+    fun renameRecording(rec: LocalRecording, rawNewName: String) {
+        val stem = LocalRecordings.sanitizeStem(rawNewName)
+        if (stem.isEmpty()) {
+            _state.update { it.copy(status = "Имя файла не может быть пустым") }
+            return
+        }
+        val oldFile = rec.file
+        val newName = stem + ".wav"
+        if (newName == oldFile.name) return
+        viewModelScope.launch(Dispatchers.IO) {
+            val ctx = getApplication<Application>()
+            val dir = LocalRecordings.dir(ctx.filesDir)
+            val target = File(dir, newName)
+            if (target.exists()) {
+                _state.update { it.copy(status = "Файл «$newName» уже существует") }
+                return@launch
+            }
+            if (_state.value.player.path == oldFile.absolutePath) {
+                withContext(Dispatchers.Main) { runCatching { player.stop() } }
+            }
+            val ok = runCatching { oldFile.renameTo(target) }.getOrDefault(false)
+            if (!ok) {
+                _state.update { it.copy(status = "Не удалось переименовать запись") }
+                return@launch
+            }
+            ResultExporter.renameDownload(ctx, oldFile.name, newName, target)
+            val oldUri = Uri.fromFile(oldFile)
+            val newUri = Uri.fromFile(target)
+            _state.update { st ->
+                st.copy(
+                    items = st.items.map { item ->
+                        if (item.uri == oldUri) item.copy(uri = newUri, name = newName) else item
+                    },
+                    status = "Переименовано: ${oldFile.name} → $newName",
+                )
+            }
+            val list = LocalRecordings.list(dir)
+            _state.update { it.copy(recordings = list) }
+        }
+    }
+
+    /** Удалить запись: приватный файл, копию в «Загрузки/Transcriber» и связанные элементы очереди. */
+    fun deleteRecording(rec: LocalRecording) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val ctx = getApplication<Application>()
+            val file = rec.file
+            if (_state.value.player.path == file.absolutePath) {
+                withContext(Dispatchers.Main) { runCatching { player.stop() } }
+            }
+            runCatching { file.delete() }
+            ResultExporter.deleteDownload(ctx, rec.name)
+            val uri = Uri.fromFile(file)
+            _state.update { st ->
+                st.copy(
+                    items = st.items.filterNot { it.uri == uri },
+                    status = "Запись удалена: ${rec.name}",
+                )
+            }
+            val dir = LocalRecordings.dir(ctx.filesDir)
+            val list = LocalRecordings.list(dir)
+            _state.update { it.copy(recordings = list) }
         }
     }
 
@@ -827,10 +956,48 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     // ---------- обработка ----------
 
+    /** Повторить обработку файла (например, с другой моделью распознавания или настройками ИИ). */
+    fun reprocessItem(id: Long) {
+        val st = _state.value
+        if (st.busy || st.downloading) {
+            _state.update { it.copy(status = "Дождитесь окончания обработки или остановите её") }
+            return
+        }
+        if (st.recorder.active || st.recorder.starting) {
+            _state.update { it.copy(status = "Сначала остановите запись") }
+            return
+        }
+        val item = st.items.firstOrNull { it.id == id } ?: return
+        if (item.status == ItemStatus.PROCESSING) return
+        updateItem(id) {
+            it.copy(
+                status = ItemStatus.PENDING, progress = 0f, error = null,
+                estSec = estimate(st.model, it.durationSec), realSec = null,
+                txtFile = null, srtFile = null, resultText = null, srtText = null,
+                aiFile = null, aiText = null, aiError = null, topic = null,
+            )
+        }
+        _state.update { it.copy(status = "Повторная обработка: ${item.name}") }
+        startProcessing()
+    }
+
+    /** Немедленно остановить обработку: текущий файл возвращается в «ожидает». */
+    fun stopProcessingNow() {
+        val st = _state.value
+        if (!st.busy) {
+            _state.update { it.copy(status = "Обработка не идёт") }
+            return
+        }
+        stopNow = true
+        _state.update { it.copy(stopNowRequested = true, status = "Останавливаю обработку…") }
+        runCatching { aiSignal?.cancel() }
+        processJob?.cancel()
+    }
+
     fun startProcessing() {
         val st = _state.value
         if (st.busy || st.downloading) {
-            _state.update { it.copy(status = "Обработка уже идёт — дождитесь завершения") }
+            _state.update { it.copy(status = "Обработка уже идёт — остановите её или дождитесь завершения") }
             return
         }
         if (st.recorder.active || st.recorder.starting) {
@@ -847,10 +1014,18 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             }
             return
         }
-        _state.update { it.copy(busy = true, stopRequested = false, status = "Подготовка…") }
+        stopNow = false
+        aiSignal = null
+        _state.update {
+            it.copy(busy = true, stopRequested = false, stopNowRequested = false, status = "Подготовка…")
+        }
         processJob = viewModelScope.launch(Dispatchers.IO) {
             runQueue(pending.map { it.id })
         }
+    }
+
+    private fun checkStopped() {
+        if (stopNow) throw CancellationException("Остановлено пользователем")
     }
 
     private suspend fun runQueue(ids: List<Long>) {
@@ -858,73 +1033,136 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             val modelAtStart = _state.value.model
             ensureEngine(modelAtStart)
             for (id in ids) {
+                checkStopped()
                 if (_state.value.stopRequested) {
                     updateItem(id) { it.copy(status = ItemStatus.SKIPPED, progress = 0f) }
                     continue
                 }
                 val item = _state.value.items.firstOrNull { it.id == id } ?: continue
-                updateItem(id) { it.copy(status = ItemStatus.PROCESSING, progress = 0f, error = null) }
+                val diarOn = _state.value.diarization
+                updateItem(id) {
+                    it.copy(status = ItemStatus.PROCESSING, progress = 0f, error = null, topic = null)
+                }
                 _state.update { it.copy(status = "Распознаю: ${item.name}") }
                 val t0 = System.currentTimeMillis()
                 try {
                     val ctx = getApplication<Application>()
                     val pcm = AudioDecoder.decode(ctx, item.uri)
+                    checkStopped()
                     if (pcm.size < 1600) throw RuntimeException("Слишком короткая запись")
                     val dur = pcm.size / 16000.0
                     updateItem(id) { it.copy(durationSec = dur) }
                     val langNow = langArg(_state.value.language)
-                    val segments: List<Segment> = when {
+                    val progressCb: (Float) -> Unit = { p ->
+                        checkStopped()
+                        updateItem(id) { it.copy(progress = if (diarOn) p * 0.7f else p) }
+                    }
+                    var segments: List<Segment> = when {
                         whisper != null -> whisper!!.transcribe(
-                            pcm, langNow, _state.value.whisperPrompt,
-                        ) { p -> updateItem(id) { it.copy(progress = p) } }
-                        tiny != null -> tiny!!.transcribe(pcm, langNow) { p ->
-                            updateItem(id) { it.copy(progress = p) }
-                        }
-                        else -> giga!!.transcribe(pcm) { p ->
-                            updateItem(id) { it.copy(progress = p) }
+                            pcm, langNow, _state.value.whisperPrompt, progressCb,
+                        )
+                        tiny != null -> tiny!!.transcribe(pcm, langNow, progressCb)
+                        else -> giga!!.transcribe(pcm, progressCb)
+                    }
+                    checkStopped()
+                    // Диаризация: подписи «Участник N» для фраз (sherpa-onnx, модели ~35 МБ)
+                    if (diarOn && segments.any { it.text.isNotBlank() }) {
+                        try {
+                            val df = File(store.diarizationDir, ModelFiles.DIARIZATION_SEG_NAME)
+                            val ef = File(store.diarizationDir, ModelFiles.DIARIZATION_EMB_NAME)
+                            if (!store.diarizationReady()) {
+                                _state.update { it.copy(status = "Загрузка моделей диаризации…") }
+                                store.ensureDiarization(
+                                    status = { s -> _state.update { it.copy(status = s) } },
+                                    progress = { p ->
+                                        _state.update { it.copy(downloadProgress = p) }
+                                        updateItem(id) { it.copy(progress = (0.7f * p).coerceIn(0f, 0.7f)) }
+                                    },
+                                )
+                                _state.update { it.copy(downloadProgress = null) }
+                                checkStopped()
+                            }
+                            _state.update { it.copy(status = "Определяю участников: ${item.name}") }
+                            val eng = DiarizationEngine(df, ef)
+                            val spans = try {
+                                eng.diarize(pcm, shouldStop = { stopNow }) { p ->
+                                    if (stopNow) throw CancellationException("Остановлено пользователем")
+                                    updateItem(id) { it.copy(progress = (0.7f + 0.3f * p).coerceIn(0f, 1f)) }
+                                }
+                            } finally {
+                                eng.close()
+                            }
+                            checkStopped()
+                            segments = SpeakerLabeler.label(segments, spans)
+                            updateItem(id) { it.copy(progress = 1f) }
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            _state.update {
+                                it.copy(status = "Диаризация не удалась: " + (e.message ?: "ошибка").take(120))
+                            }
                         }
                     }
+                    checkStopped()
                     val realSec = (System.currentTimeMillis() - t0) / 1000.0
                     val structured = _state.value.structured
                     val wantSrt = _state.value.srt
                     val plain = Formats.plainText(segments)
                     val txt = if (structured) Formats.structuredText(segments) else plain + "\n"
                     val srtText = if (wantSrt) Formats.srt(segments) else null
-                    val base = item.name.substringBeforeLast('.', item.name)
-                    val txtPath = ResultExporter.saveToDownloads(ctx, base + ".txt", "text/plain", txt)
-                    val srtPath = srtText?.let {
-                        ResultExporter.saveToDownloads(ctx, base + ".srt", "application/x-subrip", it)
-                    }
-                    // ИИ-саммари (как в настольной версии)
+                    // ИИ-саммари с краткой темой встречи (попадает в имена файлов)
                     var aiText: String? = null
                     var aiFile: String? = null
                     var aiErr: String? = null
+                    var topic: String? = null
                     val cfg = aiConfig(_state.value)
                     if (cfg.enabled && plain.isNotEmpty()) {
                         _state.update { it.copy(status = "Саммари (${cfg.label}): ${item.name}") }
+                        val signal = CancelSignal()
+                        aiSignal = signal
                         try {
-                            val out = AiSummary.summarize(cfg, plain)
-                            aiFile = ResultExporter.saveToDownloads(ctx, base + ".ai.txt", "text/plain", out)
-                            aiText = out
+                            val res = AiSummary.summarizeWithTopic(cfg, plain, signal = signal)
+                            if (signal.cancelled || stopNow) throw CancellationException("Остановлено пользователем")
+                            topic = res.topic
+                            aiText = res.text
                         } catch (e: CancellationException) {
                             throw e
                         } catch (e: Exception) {
+                            if (signal.cancelled || stopNow) throw CancellationException("Остановлено пользователем")
                             aiErr = (e.message ?: "ошибка ИИ").take(240)
                             _state.update { it.copy(status = "ИИ: $aiErr") }
+                        } finally {
+                            aiSignal = null
                         }
+                    }
+                    checkStopped()
+                    val stem = item.name.substringBeforeLast('.', item.name)
+                    val fileBase = if (topic.isNullOrBlank()) stem else "$stem — $topic"
+                    val txtPath = ResultExporter.saveToDownloads(ctx, "$fileBase.txt", "text/plain", txt)
+                    val srtPath = srtText?.let {
+                        ResultExporter.saveToDownloads(ctx, "$fileBase.srt", "application/x-subrip", it)
+                    }
+                    if (aiText != null) {
+                        val aiBody = aiText!!.trim()
+                        val aiSave = (if (!topic.isNullOrBlank()) "Тема: $topic\n\n" else "") + aiBody + "\n"
+                        aiFile = ResultExporter.saveToDownloads(ctx, "$fileBase.ai.txt", "text/plain", aiSave)
                     }
                     updateItem(id) {
                         it.copy(
                             status = ItemStatus.DONE, progress = 1f, realSec = realSec,
                             txtFile = txtPath, srtFile = srtPath, resultText = txt, srtText = srtText,
-                            aiText = aiText, aiFile = aiFile, aiError = aiErr,
+                            aiText = aiText, aiFile = aiFile, aiError = aiErr, topic = topic,
                         )
                     }
                     // Калибруем скорость только по записям с распознанной речью: тишина обрабатывается
                     // мгновенно и сильно завышала бы оценку времени.
                     if (plain.isNotBlank()) calibrate(modelAtStart, dur, realSec)
-                    _state.update { it.copy(status = "Готово: ${item.name}") }
+                    val doneName = _state.value.items.firstOrNull { it.id == id }?.displayName() ?: item.name
+                    _state.update { it.copy(status = "Готово: $doneName") }
                 } catch (e: CancellationException) {
+                    updateItem(id) {
+                        it.copy(status = ItemStatus.PENDING, progress = 0f, error = null, topic = null)
+                    }
                     throw e
                 } catch (e: Exception) {
                     val msg = (e.message ?: e.javaClass.simpleName).take(180)
@@ -932,13 +1170,21 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     _state.update { it.copy(status = "Ошибка: ${item.name} — $msg") }
                 }
             }
-            _state.update { it.copy(status = "Обработка завершена") }
+            if (!stopNow) _state.update { it.copy(status = "Обработка завершена") }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             _state.update { it.copy(status = "Ошибка: " + (e.message ?: e.javaClass.simpleName)) }
         } finally {
-            _state.update { it.copy(busy = false, stopRequested = false, downloadProgress = null) }
+            aiSignal = null
+            val stopped = stopNow
+            stopNow = false
+            _state.update {
+                it.copy(
+                    busy = false, stopRequested = false, stopNowRequested = false, downloadProgress = null,
+                    status = if (stopped) "Обработка остановлена" else it.status,
+                )
+            }
             refreshModels()
             refreshEstimate()
         }
@@ -947,6 +1193,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     override fun onCleared() {
         super.onCleared()
         processJob?.cancel()
+        runCatching { player.release() }
         runCatching { giga?.close() }
         runCatching { tiny?.close() }
         runCatching { whisper?.close() }

@@ -2,6 +2,7 @@ faster-whisper
 pystray
 pillow
 onnx-asr
+sherpa-onnx
 # Для ускорения на видеокарте NVIDIA (опционально):
 # nvidia-cublas-cu12
 # nvidia-cudnn-cu12==9.*

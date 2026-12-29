@@ -3,7 +3,12 @@ package com.frozen12.transcriber
 import com.frozen12.transcriber.audio.WavParser
 import com.frozen12.transcriber.engine.AiConfig
 import com.frozen12.transcriber.engine.AiSummary
+import com.frozen12.transcriber.engine.Formats
+import com.frozen12.transcriber.engine.Segment
+import com.frozen12.transcriber.engine.SpeakerLabeler
+import com.frozen12.transcriber.engine.SpeakerSpan
 import com.frozen12.transcriber.engine.TinyAsrEngine
+import com.frozen12.transcriber.recorder.LocalRecordings
 import com.frozen12.transcriber.recorder.WavFileWriter
 import com.sun.net.httpserver.HttpServer
 import org.json.JSONArray
@@ -280,6 +285,90 @@ class FeaturesJvmTest {
             assertEquals("https://x/v1/models", AiSummary.normalizeServerModelsUrl("https://x/v1"))
         } finally {
             server.stop(0)
+        }
+    }
+
+    @Test
+    fun speakerFormatsAndLabeler() {
+        val segs = listOf(
+            Segment(0.0, 2.4, "Привет всем"),
+            Segment(2.4, 5.0, "Как дела"),
+            Segment(5.0, 8.0, "Привет"),
+            Segment(8.0, 10.0, "Нормально"),
+        )
+        val spans = listOf(SpeakerSpan(0.0, 5.2, 7), SpeakerSpan(5.1, 10.0, 3))
+        val labeled = SpeakerLabeler.label(segs, spans)
+        assertEquals(listOf(0, 0, 1, 1), labeled.map { it.speaker })
+        assertEquals(
+            "Участник 1: Привет всем Как дела\nУчастник 2: Привет Нормально",
+            Formats.plainText(labeled),
+        )
+        assertEquals(
+            "[0:00 – 0:02] Участник 1: Привет всем\n[0:02 – 0:05] Участник 1: Как дела\n" +
+                "[0:05 – 0:08] Участник 2: Привет\n[0:08 – 0:10] Участник 2: Нормально\n",
+            Formats.structuredText(labeled),
+        )
+        assertTrue(Formats.srt(labeled).contains("1\n00:00:00,000 --> 00:00:02,400\nУчастник 1: Привет всем\n"))
+        // без участников формат не меняется
+        assertEquals("Привет всем Как дела", Formats.plainText(segs.take(2)))
+        // пересечение с чужим span важнее порядка: фраза 5.0–8.0 попадает к участнику 2 (3 → номер 2)
+        assertTrue(Formats.plainText(labeled).contains("Участник 2: Привет Нормально"))
+    }
+
+    @Test
+    fun aiSummaryTopicAndCancel() {
+        val bodies = ArrayList<String>()
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        server.createContext("/v1/chat/completions") { ex ->
+            bodies.add(ex.requestBody.readBytes().toString(Charsets.UTF_8))
+            jsonResponse(
+                ex, 200,
+                """{"choices":[{"message":{"role":"assistant","content":"Тема: Согласование бюджета\n\nОсновные тезисы: обсудили план.\nУчастники: Участник 1 — руководитель, Участник 2 — разработчик."}}]}""",
+            )
+        }
+        server.start()
+        try {
+            val cfg = AiConfig(
+                enabled = true, provider = "server", serverUrl = "http://127.0.0.1:${server.address.port}",
+                serverModel = "stub", prompt = "Сделай конспект",
+            )
+            val res = AiSummary.summarizeWithTopic(cfg, "Участник 1: Привет")
+            assertEquals("Согласование бюджета", res.topic)
+            assertEquals(
+                "Основные тезисы: обсудили план.\nУчастники: Участник 1 — руководитель, Участник 2 — разработчик.",
+                res.text,
+            )
+            val req = JSONObject(bodies[0])
+            val content = req.getJSONArray("messages").getJSONObject(0).getString("content")
+            assertTrue(content.contains("Сделай конспект"))
+            assertTrue(content.contains(AiSummary.TOPIC_INSTRUCTION))
+            assertTrue(content.endsWith("Участник 1: Привет"))
+        } finally {
+            server.stop(0)
+        }
+        val (topic, body) = AiSummary.splitTopic("Основные тезисы: коротко о встрече. Второе предложение.")
+        assertEquals("Основные тезисы коротко о встрече", topic)
+        assertTrue(body.startsWith("Основные тезисы"))
+        assertEquals("План релиза", AiSummary.splitTopic("**Тема:** «План релиза»\n\nКонспект").first)
+        assertEquals("Согласование бюджета 2026", AiSummary.sanitizeTopic("  Согласование: <бюджета> / 2026 * #  "))
+        assertTrue(AiSummary.sanitizeTopic("а".repeat(100)).length <= 60)
+    }
+
+    @Test
+    fun localRecordingsDurationAndSanitize() {
+        val dir = File.createTempFile("recs_", "").let { f -> f.delete(); f.mkdirs(); f }
+        try {
+            val f = File(dir, "Запись 2026-12-29 18-10-40.wav")
+            WavFileWriter(f, 16000).use { w -> w.write(FloatArray(16000) { 0.1f }) }
+            assertEquals(1.0, LocalRecordings.wavDurationSec(f), 0.02)
+            val list = LocalRecordings.list(dir)
+            assertEquals(1, list.size)
+            assertEquals("Запись 2026-12-29 18-10-40.wav", list[0].name)
+            assertEquals(1.0, list[0].durationSec, 0.02)
+            assertEquals("Отчёт за март 2026", LocalRecordings.sanitizeStem("  Отчёт: за <март>? / 2026.wav "))
+            assertEquals("", LocalRecordings.sanitizeStem("  ...  "))
+        } finally {
+            dir.deleteRecursively()
         }
     }
 }

@@ -37,6 +37,14 @@ object ModelFiles {
         "https://raw.githubusercontent.com/dkaraush/tinyasr/main/models/",
     )
 
+    // Диаризация (разделение по участникам): pyannote segmentation 3.0 + CAM++ эмбеддинги голоса
+    const val DIARIZATION_SEG_URL = "https://huggingface.co/csukuangfj/sherpa-onnx-pyannote-segmentation-3-0/resolve/main/model.onnx"
+    const val DIARIZATION_EMB_URL = "https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-recongition-models/3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced.onnx"
+    const val DIARIZATION_SEG_NAME = "segmentation.onnx"
+    const val DIARIZATION_EMB_NAME = "embedding.onnx"
+    const val DIARIZATION_SEG_SIZE = 5_992_913L
+    const val DIARIZATION_EMB_SIZE = 28_281_165L
+
     // Whisper (whisper.cpp, ggml-модели в квантовании Q5) — по файлу на вариант
     const val WHISPER_URL = "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/"
     val whisperFiles: Map<TranscriberModel, RemoteFile> = mapOf(
@@ -53,6 +61,7 @@ class ModelStore(val root: File) {
     val vadDir = File(root, "vad")
     val tinyasrDir = File(root, "tinyasr")
     val whisperDir = File(root, "whisper")
+    val diarizationDir = File(root, "diarization")
 
     private fun present(files: List<RemoteFile>, dir: File) =
         files.all { val f = File(dir, it.name); f.isFile && f.length() > 0 }
@@ -94,6 +103,71 @@ class ModelStore(val root: File) {
     fun ensureWhisper(model: TranscriberModel, status: (String) -> Unit, progress: (Float) -> Unit = {}) {
         val rf = ModelFiles.whisperFiles[model] ?: throw RuntimeException("Неизвестная модель Whisper: ${model.name}")
         downloadMissing(listOf(rf), whisperDir, listOf(ModelFiles.WHISPER_URL), model.title, status, progress)
+    }
+
+    // ---------- Диаризация (разделение по участникам) ----------
+
+    private data class DiarFile(val name: String, val url: String, val approxBytes: Long)
+
+    private val diarFiles = listOf(
+        DiarFile(ModelFiles.DIARIZATION_SEG_NAME, ModelFiles.DIARIZATION_SEG_URL, ModelFiles.DIARIZATION_SEG_SIZE),
+        DiarFile(ModelFiles.DIARIZATION_EMB_NAME, ModelFiles.DIARIZATION_EMB_URL, ModelFiles.DIARIZATION_EMB_SIZE),
+    )
+
+    fun diarizationReady(): Boolean = diarFiles.all { val f = File(diarizationDir, it.name); f.isFile && f.length() > 0 }
+
+    fun diarizationSize(): Long = sizeOf(diarizationDir)
+
+    fun deleteDiarization() {
+        diarizationDir.listFiles()?.forEach { it.delete() }
+    }
+
+    @Synchronized
+    fun ensureDiarization(status: (String) -> Unit, progress: (Float) -> Unit = {}) {
+        diarizationDir.mkdirs()
+        val todo = diarFiles.filter { val f = File(diarizationDir, it.name); !(f.isFile && f.length() > 0) }
+        if (todo.isEmpty()) {
+            progress(1f)
+            return
+        }
+        val total = todo.sumOf { it.approxBytes.coerceAtLeast(1L) }
+        var done = 0L
+        for ((idx, df) in todo.withIndex()) {
+            val finalFile = File(diarizationDir, df.name)
+            var ok = false
+            var lastErr: Exception? = null
+            for (attempt in 1..3) {
+                val part = File(diarizationDir, df.name + ".part")
+                try {
+                    status("Скачивание диаризации: ${df.name} (${idx + 1} из ${todo.size})…")
+                    downloadOne(df.url, part, RemoteFile(df.name, approxBytes = df.approxBytes), "диаризация", status) { frac ->
+                        progress(((done + frac * df.approxBytes) / total).coerceIn(0f, 1f))
+                    }
+                    if (!part.renameTo(finalFile)) {
+                        part.copyTo(finalFile, overwrite = true)
+                        part.delete()
+                    }
+                    ok = true
+                    break
+                } catch (e: Exception) {
+                    lastErr = e
+                    part.delete()
+                    if (attempt < 3) {
+                        status("Повтор загрузки ${df.name} ($attempt из 2)…")
+                        Thread.sleep(1500L * attempt)
+                    }
+                }
+            }
+            if (!ok) {
+                throw RuntimeException(
+                    "Не удалось скачать модели диаризации (${df.name}): ${lastErr?.message ?: "ошибка сети"}. " +
+                        "Проверьте интернет и повторите."
+                )
+            }
+            done += df.approxBytes
+            progress((done.toFloat() / total).coerceIn(0f, 1f))
+        }
+        progress(1f)
     }
 
     @Synchronized

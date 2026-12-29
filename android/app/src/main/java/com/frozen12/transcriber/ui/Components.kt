@@ -77,7 +77,7 @@ fun TopBackBar(
             title,
             style = MaterialTheme.typography.titleLarge,
             color = Palette.fg,
-            maxLines = 1,
+            maxLines = 2,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f).padding(start = 4.dp),
         )

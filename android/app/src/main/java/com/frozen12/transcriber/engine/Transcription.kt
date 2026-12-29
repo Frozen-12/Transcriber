@@ -1,7 +1,7 @@
 package com.frozen12.transcriber.engine
 
-/** Фраза распознавания: границы в секундах от начала записи и текст. */
-data class Segment(val start: Double, val end: Double, val text: String)
+/** Фраза распознавания: границы в секундах от начала записи, текст и участник (0 → «Участник 1»). */
+data class Segment(val start: Double, val end: Double, val text: String, val speaker: Int? = null)
 
 /** Модели распознавания (как в настольной версии). */
 enum class TranscriberModel(val title: String, val subtitle: String) {

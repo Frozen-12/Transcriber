@@ -73,19 +73,67 @@ object ResultExporter {
             val dir = File(ctx.cacheDir, "share").apply { mkdirs() }
             val f = File(dir, name)
             f.writeText(content, Charsets.UTF_8)
-            val uri: Uri = FileProvider.getUriForFile(ctx, ctx.packageName + ".files", f)
-            val send = Intent(Intent.ACTION_SEND).apply {
-                type = mime
-                putExtra(Intent.EXTRA_STREAM, uri)
-                putExtra(Intent.EXTRA_SUBJECT, name)
-                clipData = ClipData.newUri(ctx.contentResolver, name, uri)
-                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            }
-            ctx.startActivity(
-                Intent.createChooser(send, "Поделиться").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            )
+            shareUri(ctx, name, mime, FileProvider.getUriForFile(ctx, ctx.packageName + ".files", f))
         } catch (e: Exception) {
             android.util.Log.e("Transcriber", "share failed", e)
+        }
+    }
+
+    /** Переслать существующий файл (например, запись диктофона) через «Поделиться». */
+    fun shareFile(ctx: Context, name: String, mime: String, file: File) {
+        try {
+            if (!file.isFile) return
+            val uri: Uri = FileProvider.getUriForFile(ctx, ctx.packageName + ".files", file)
+            shareUri(ctx, name, mime, uri)
+        } catch (e: Exception) {
+            android.util.Log.e("Transcriber", "share file failed", e)
+        }
+    }
+
+    private fun shareUri(ctx: Context, name: String, mime: String, uri: Uri) {
+        val send = Intent(Intent.ACTION_SEND).apply {
+            type = mime
+            putExtra(Intent.EXTRA_STREAM, uri)
+            putExtra(Intent.EXTRA_SUBJECT, name)
+            clipData = ClipData.newUri(ctx.contentResolver, name, uri)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        ctx.startActivity(
+            Intent.createChooser(send, "Поделиться").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        )
+    }
+
+    private fun downloadSelection(): String =
+        "${MediaStore.Downloads.DISPLAY_NAME} = ? AND ${MediaStore.Downloads.RELATIVE_PATH} LIKE ?"
+
+    private fun downloadArgs(name: String): Array<String> =
+        arrayOf(name, Environment.DIRECTORY_DOWNLOADS + "/" + FOLDER + "%")
+
+    /**
+     * Переименовать копию файла в «Загрузки/Transcriber»: MediaStore не разрешает менять
+     * DISPLAY_NAME у Download-коллекции, поэтому создаём новую копию из [source] и удаляем старую.
+     */
+    fun renameDownload(ctx: Context, oldName: String, newName: String, source: File): Boolean {
+        if (oldName == newName) return true
+        return try {
+            val saved = saveFileToDownloads(ctx, newName, "audio/wav", source) ?: return false
+            deleteDownload(ctx, oldName)
+            saved.isNotEmpty()
+        } catch (e: Exception) {
+            android.util.Log.w("Transcriber", "rename download failed: ${e.message}")
+            false
+        }
+    }
+
+    /** Удалить копию файла из «Загрузки/Transcriber» (лучшее усилие). */
+    fun deleteDownload(ctx: Context, name: String): Boolean {
+        return try {
+            ctx.contentResolver.delete(
+                MediaStore.Downloads.EXTERNAL_CONTENT_URI, downloadSelection(), downloadArgs(name)
+            ) > 0
+        } catch (e: Exception) {
+            android.util.Log.w("Transcriber", "delete download failed: ${e.message}")
+            false
         }
     }
 }

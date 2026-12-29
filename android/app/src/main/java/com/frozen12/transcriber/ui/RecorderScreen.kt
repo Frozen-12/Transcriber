@@ -2,6 +2,7 @@ package com.frozen12.transcriber.ui
 
 import android.Manifest
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -17,6 +18,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -30,14 +32,21 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -45,15 +54,23 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import com.frozen12.transcriber.engine.Formats
 import com.frozen12.transcriber.engine.TranscriberModel
+import com.frozen12.transcriber.export.ResultExporter
+import com.frozen12.transcriber.recorder.LocalRecording
+import com.frozen12.transcriber.recorder.LocalRecordings
 import com.frozen12.transcriber.recorder.RecorderController
 import com.frozen12.transcriber.recorder.RecorderService
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 /**
  * Раздел «Диктофон»: большая кнопка записи, настройки живой расшифровки и крупное окно
@@ -63,6 +80,8 @@ import com.frozen12.transcriber.recorder.RecorderService
 fun RecorderScreen(vm: AppViewModel, state: UiState, modifier: Modifier = Modifier) {
     val ctx = LocalContext.current
     val rec = state.recorder
+    var renameTarget by remember { mutableStateOf<LocalRecording?>(null) }
+    var deleteTarget by remember { mutableStateOf<LocalRecording?>(null) }
 
     val recordPermLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
@@ -107,16 +126,110 @@ fun RecorderScreen(vm: AppViewModel, state: UiState, modifier: Modifier = Modifi
                         modifier = Modifier.padding(horizontal = 4.dp),
                     )
                 }
-                state.items.lastOrNull { it.isRecording }?.let { last ->
-                    LastRecordingCard(vm, last)
-                }
                 LiveTranscriptPanel(
                     rec = rec,
-                    modifier = Modifier.fillMaxWidth().heightIn(min = 230.dp),
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 200.dp),
+                )
+                RecordingsSection(
+                    vm = vm,
+                    state = state,
+                    onRename = { renameTarget = it },
+                    onDelete = { deleteTarget = it },
                 )
                 Spacer(Modifier.height(4.dp))
             }
         }
+    }
+
+    renameTarget?.let { target ->
+        var name by remember(target.file.absolutePath) {
+            mutableStateOf(target.name.removeSuffix(".wav"))
+        }
+        val valid = LocalRecordings.sanitizeStem(name).isNotEmpty()
+        AlertDialog(
+            onDismissRequest = { renameTarget = null },
+            containerColor = Palette.panel,
+            title = { Text("Переименовать запись", color = Palette.fg, fontSize = 20.sp, fontWeight = FontWeight.SemiBold) },
+            text = {
+                Column {
+                    OutlinedTextField(
+                        value = name,
+                        onValueChange = { name = it },
+                        singleLine = true,
+                        label = { Text("Новое имя (без .wav)", fontSize = 13.sp) },
+                        modifier = Modifier.fillMaxWidth(),
+                        textStyle = TextStyle(color = Palette.fg, fontSize = 16.sp),
+                        shape = RoundedCornerShape(14.dp),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = Palette.accent,
+                            unfocusedBorderColor = Palette.field,
+                            focusedTextColor = Palette.fg,
+                            unfocusedTextColor = Palette.fg,
+                            cursorColor = Palette.accent,
+                            focusedLabelColor = Palette.accent2,
+                            unfocusedLabelColor = Palette.muted,
+                            focusedContainerColor = Palette.panel2,
+                            unfocusedContainerColor = Palette.panel2,
+                        ),
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        "Расширение .wav добавится автоматически. Копия в «Загрузки/Transcriber» тоже переименуется.",
+                        color = Palette.muted, fontSize = 13.sp, lineHeight = 18.sp,
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        vm.renameRecording(target, name)
+                        renameTarget = null
+                    },
+                    enabled = valid,
+                ) {
+                    Text(
+                        "Переименовать",
+                        color = if (valid) Palette.accent2 else Palette.field,
+                        fontSize = 15.sp, fontWeight = FontWeight.SemiBold,
+                    )
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { renameTarget = null }) {
+                    Text("Отмена", color = Palette.muted, fontSize = 15.sp)
+                }
+            },
+        )
+    }
+
+    deleteTarget?.let { target ->
+        AlertDialog(
+            onDismissRequest = { deleteTarget = null },
+            containerColor = Palette.panel,
+            title = { Text("Удалить запись?", color = Palette.fg, fontSize = 20.sp, fontWeight = FontWeight.SemiBold) },
+            text = {
+                Text(
+                    "Файл «${target.name}» будет удалён с устройства, включая копию в «Загрузки/Transcriber». " +
+                        "Связанные элементы очереди тоже исчезнут. Действие нельзя отменить.",
+                    color = Palette.muted, fontSize = 15.sp, lineHeight = 22.sp,
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        vm.deleteRecording(target)
+                        deleteTarget = null
+                    },
+                ) {
+                    Text("Удалить", color = Palette.red, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { deleteTarget = null }) {
+                    Text("Отмена", color = Palette.muted, fontSize = 15.sp)
+                }
+            },
+        )
     }
 }
 
@@ -393,48 +506,143 @@ private fun LiveText(text: String) {
 }
 
 @Composable
-private fun LastRecordingCard(vm: AppViewModel, item: QueueItem) {
-    val shape = RoundedCornerShape(18.dp)
+private fun RecordingsSection(
+    vm: AppViewModel,
+    state: UiState,
+    onRename: (LocalRecording) -> Unit,
+    onDelete: (LocalRecording) -> Unit,
+) {
+    Row(
+        Modifier.fillMaxWidth().padding(top = 2.dp, start = 4.dp, end = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        SectionLabel("Мои записи · ${state.recordings.size}", modifier = Modifier.weight(1f))
+        if (state.recordings.isNotEmpty()) {
+            Text(
+                "%.1f МБ".format(state.recordings.sumOf { it.sizeBytes } / 1_000_000.0),
+                color = Palette.muted, fontSize = 13.sp, fontWeight = FontWeight.Medium,
+            )
+        }
+    }
+    if (state.recordings.isEmpty()) {
+        SectionCard {
+            Column(
+                Modifier.fillMaxWidth().padding(vertical = 8.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                Icon(AppIcons.Mic, contentDescription = null, tint = Palette.field, modifier = Modifier.size(40.dp))
+                Spacer(Modifier.height(8.dp))
+                Text("Записей пока нет", color = Palette.fg, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    "Нажмите «Начать запись» выше — запись появится здесь. Её можно будет проиграть, переименовать, переслать или удалить.",
+                    color = Palette.muted, fontSize = 13.sp, lineHeight = 19.sp, textAlign = TextAlign.Center,
+                )
+            }
+        }
+    } else {
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+            state.recordings.forEach { rec ->
+                RecordingCard(vm, state, rec, onRename, onDelete)
+            }
+        }
+    }
+}
+
+@Composable
+private fun RecordingCard(
+    vm: AppViewModel,
+    state: UiState,
+    rec: LocalRecording,
+    onRename: (LocalRecording) -> Unit,
+    onDelete: (LocalRecording) -> Unit,
+) {
+    val ctx = LocalContext.current
+    val player = state.player
+    val isCurrent = player.path == rec.file.absolutePath
+    val playing = isCurrent && player.playing
+    val linked = state.items.lastOrNull { it.uri == Uri.fromFile(rec.file) }
+    val durSec = if (isCurrent && player.durationMs > 0) player.durationMs / 1000.0 else rec.durationSec
     Surface(
         color = Palette.panel,
-        shape = shape,
-        border = BorderStroke(1.dp, Palette.border),
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(shape)
-            .clickable(role = Role.Button) {
-                if (item.status == ItemStatus.DONE) vm.openResult(item.id) else vm.setTab(MainTab.FILES)
-            },
+        shape = RoundedCornerShape(20.dp),
+        border = BorderStroke(1.dp, if (playing) Palette.accent.copy(alpha = 0.6f) else Palette.border),
+        modifier = Modifier.fillMaxWidth(),
     ) {
-        Row(
-            Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Box(
-                Modifier.size(42.dp).clip(RoundedCornerShape(12.dp)).background(Palette.panel2),
-                contentAlignment = Alignment.Center,
+        Column(Modifier.fillMaxWidth().padding(14.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Surface(
+                    color = if (playing) Palette.accentStrong else Palette.panel2,
+                    shape = CircleShape,
+                    border = BorderStroke(1.dp, if (playing) Palette.accentStrong else Palette.border),
+                    modifier = Modifier
+                        .size(48.dp)
+                        .clip(CircleShape)
+                        .clickable(
+                            role = Role.Button,
+                            onClickLabel = if (playing) "Пауза" else "Проиграть запись",
+                            onClick = { vm.togglePlayRecording(rec) },
+                        ),
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            if (playing) AppIcons.Pause else AppIcons.Play,
+                            contentDescription = if (playing) "Пауза" else "Проиграть запись",
+                            tint = if (playing) Color.White else Palette.accent2,
+                            modifier = Modifier.size(24.dp),
+                        )
+                    }
+                }
+                Spacer(Modifier.width(12.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        linked?.displayName() ?: rec.name,
+                        color = Palette.fg, fontSize = 16.sp, fontWeight = FontWeight.SemiBold,
+                        lineHeight = 22.sp, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                    )
+                    val meta = ArrayList<String>()
+                    meta.add(Formats.fmtDur(durSec))
+                    meta.add("%.1f МБ".format(rec.sizeBytes / 1_000_000.0))
+                    meta.add(SimpleDateFormat("dd.MM.yyyy HH:mm", Locale.getDefault()).format(Date(rec.modifiedMs)))
+                    Text(meta.joinToString(" · "), color = Palette.muted, fontSize = 13.sp, lineHeight = 18.sp)
+                    if (linked != null) {
+                        val st = queueStatusText(linked).replaceFirstChar { it.uppercase() }
+                        Text(
+                            "В очереди: $st" + if (!linked.aiText.isNullOrBlank()) " · есть саммари" else "",
+                            color = queueStatusColor(linked), fontSize = 13.sp, fontWeight = FontWeight.Medium, lineHeight = 18.sp,
+                        )
+                    }
+                }
+            }
+            if (isCurrent) {
+                val totalMs = if (player.durationMs > 0) player.durationMs else (rec.durationSec * 1000).toInt()
+                val prog = if (totalMs > 0) (player.positionMs.toFloat() / totalMs).coerceIn(0f, 1f) else 0f
+                Spacer(Modifier.height(10.dp))
+                InlineProgress(prog, color = Palette.accent)
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    "${Formats.fmtDur(player.positionMs / 1000.0)} / ${Formats.fmtDur(totalMs / 1000.0)}",
+                    color = Palette.muted, fontSize = 13.sp,
+                )
+            }
+            Spacer(Modifier.height(10.dp))
+            FlowRow(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Icon(AppIcons.Mic, contentDescription = null, tint = Palette.accent2, modifier = Modifier.size(22.dp))
+                if (linked?.status == ItemStatus.DONE) {
+                    ActionChip("Открыть", AppIcons.FileText) { vm.openResult(linked.id) }
+                }
+                if (linked != null && linked.status != ItemStatus.PROCESSING && linked.status != ItemStatus.PENDING) {
+                    ActionChip("Повторить", AppIcons.Refresh) { vm.reprocessItem(linked.id) }
+                }
+                ActionChip("Переслать", AppIcons.Share) {
+                    ResultExporter.shareFile(ctx, rec.name, "audio/wav", rec.file)
+                }
+                ActionChip("Переименовать", AppIcons.Edit) { onRename(rec) }
+                ActionChip("Удалить", AppIcons.Trash, color = Palette.red) { onDelete(rec) }
             }
-            Spacer(Modifier.width(12.dp))
-            Column(Modifier.weight(1f)) {
-                Text("Последняя запись", color = Palette.muted, fontSize = 13.sp, lineHeight = 18.sp)
-                Text(
-                    item.name,
-                    color = Palette.fg,
-                    fontSize = 15.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Text(
-                    queueStatusText(item),
-                    color = queueStatusColor(item),
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.Medium,
-                )
-            }
-            Icon(AppIcons.ChevronRight, contentDescription = null, tint = Palette.muted, modifier = Modifier.size(24.dp))
         }
     }
 }

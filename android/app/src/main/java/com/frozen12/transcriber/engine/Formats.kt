@@ -24,19 +24,67 @@ object Formats {
         return "%02d:%02d:%02d,%03d".format(h, m, s, msPart)
     }
 
-    fun plainText(segments: List<Segment>): String =
-        segments.joinToString(" ") { it.text }.trim()
+    fun speakerLabel(spk: Int?): String = if (spk != null) "Участник ${spk + 1}" else ""
+
+    private fun normText(t: String): String = t.trim().replace(Regex("\\s+"), " ")
+
+    /**
+     * Обычный текст. Без участников — фразы через пробел (как раньше).
+     * С участниками — подряд идущие фразы одного участника склеиваются в строку
+     * «Участник N: …» (как в настольной версии).
+     */
+    fun plainText(segments: List<Segment>): String {
+        if (segments.none { it.speaker != null }) {
+            return segments.joinToString(" ") { it.text }.trim()
+        }
+        val lines = ArrayList<String>()
+        var curSpk: Int? = null
+        var curSet = false
+        val cur = StringBuilder()
+        fun flush() {
+            if (cur.isNotEmpty()) {
+                val pref = if (curSpk != null) speakerLabel(curSpk) + ": " else ""
+                lines.add(pref + cur.toString())
+                cur.setLength(0)
+            }
+        }
+        for (s in segments) {
+            val t = normText(s.text)
+            if (t.isEmpty()) continue
+            if (!curSet || s.speaker != curSpk) {
+                flush()
+                curSpk = s.speaker
+                curSet = true
+            }
+            if (cur.isNotEmpty()) cur.append(' ')
+            cur.append(t)
+        }
+        flush()
+        return lines.joinToString("\n")
+    }
 
     fun structuredText(segments: List<Segment>): String =
-        segments.joinToString("\n") { "[${fmtDur(it.start)} – ${fmtDur(it.end)}] ${it.text}" } + "\n"
+        segments.mapNotNull { s ->
+            val t = normText(s.text)
+            if (t.isEmpty()) null
+            else {
+                val pref = if (s.speaker != null) speakerLabel(s.speaker) + ": " else ""
+                "[${fmtDur(s.start)} – ${fmtDur(s.end)}] $pref$t"
+            }
+        }.joinToString("\n") + "\n"
 
     fun srt(segments: List<Segment>): String {
         val sb = StringBuilder()
-        segments.forEachIndexed { i, s ->
-            if (i > 0) sb.append('\n')
-            sb.append(i + 1).append('\n')
+        var idx = 0
+        for (s in segments) {
+            val t = normText(s.text)
+            if (t.isEmpty()) continue
+            idx++
+            if (idx > 1) sb.append('\n')
+            sb.append(idx).append('\n')
             sb.append(srtTs(s.start)).append(" --> ").append(srtTs(s.end)).append('\n')
-            sb.append(s.text).append('\n')
+            if (s.speaker != null) sb.append(speakerLabel(s.speaker)).append(": ")
+            sb.append(t).append('\n')
         }
         return sb.toString()
     }

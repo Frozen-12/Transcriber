@@ -2,7 +2,7 @@
 # Выбор модели, файлы вручную или слежение за папкой, оценка времени,
 # перенос исходника и результатов в папку проекта, трей, автозапуск.
 
-import os, sys, json, time, threading, queue, shutil, ctypes, subprocess, traceback, uuid, hashlib
+import os, sys, json, re, time, threading, queue, shutil, ctypes, subprocess, traceback, uuid, hashlib
 import urllib.request, urllib.error
 from pathlib import Path
 
@@ -396,6 +396,143 @@ def srt_ts(t: float) -> str:
     m, ms = divmod(ms, 60000)
     s, ms = divmod(ms, 1000)
     return f"{h:02d}:{m:02d}:{s:02d},{ms:03d}"
+
+
+class ProcessingStopped(Exception):
+    """Обработка остановлена пользователем («Остановить обработку»)."""
+
+
+def speaker_label(spk) -> str:
+    return f"Участник {spk + 1}" if spk is not None else ""
+
+
+def _seg_texts(segs):
+    """Нормализовать фразы: [(start, end, text, speaker|None)]."""
+    out = []
+    for s in segs:
+        a, b, t = s[0], s[1], s[2]
+        spk = s[3] if len(s) > 3 else None
+        out.append((a, b, " ".join(str(t).split()), spk))
+    return out
+
+
+def format_segments_plain(segs) -> str:
+    """Обычный текст. Если есть участники — реплики подряд идущих фраз одного
+    участника склеиваются в строку «Участник N: …»."""
+    items = _seg_texts(segs)
+    has_spk = any(s[3] is not None for s in items)
+    if not has_spk:
+        return " ".join(s[2] for s in items if s[2]).strip()
+    lines, cur_spk, cur = [], object(), []
+    for a, b, t, spk in items:
+        if not t:
+            continue
+        if spk != cur_spk:
+            if cur:
+                lines.append((speaker_label(cur_spk) + ": " if cur_spk is not None else "") + " ".join(cur))
+            cur_spk, cur = spk, [t]
+        else:
+            cur.append(t)
+    if cur:
+        lines.append((speaker_label(cur_spk) + ": " if cur_spk is not None else "") + " ".join(cur))
+    return "\n".join(lines)
+
+
+def format_segments_structured(segs) -> str:
+    items = _seg_texts(segs)
+    lines = []
+    for a, b, t, spk in items:
+        if not t:
+            continue
+        pref = (speaker_label(spk) + ": ") if spk is not None else ""
+        lines.append(f"[{fmt_dur(a)} – {fmt_dur(b)}] {pref}{t}")
+    return "\n".join(lines)
+
+
+def format_segments_srt(segs) -> str:
+    items = _seg_texts(segs)
+    out, idx = [], 1
+    for a, b, t, spk in items:
+        if not t:
+            continue
+        pref = (speaker_label(spk) + ": ") if spk is not None else ""
+        out.append(f"{idx}\n{srt_ts(a)} --> {srt_ts(b)}\n{pref}{t}\n")
+        idx += 1
+    return "\n".join(out)
+
+
+# ----- краткая тема встречи из ответа ИИ (добавляется в имена файлов) -----
+
+TOPIC_INSTRUCTION = (
+    "Дополнительно к конспекту: в самом начале ответа отдельной строкой напиши "
+    "«Тема: <краткая тема встречи, 2–6 слов, без кавычек и точки в конце>», затем пустую строку и сам конспект. "
+    "Если в тексте есть реплики «Участник 1», «Участник 2» и т.п., перечисли в конспекте участников и их вероятные роли."
+)
+_TOPIC_RE = re.compile(r"^\s*[*#>_`]*\s*(?:тема(?:\s+встречи)?|topic)\s*[*_`]*\s*[:\-—]\s*(.+?)\s*$", re.I)
+_TOPIC_FALLBACK_RE = re.compile(r"(?i)^\s*[*#>_`]*\s*(?:тема(?:\s+встречи)?|topic)\s*[*_`]*\s*[:\-—]\s*")
+
+
+def sanitize_topic(raw: str) -> str:
+    """Краткая тема, пригодная для имени файла (Windows/Android)."""
+    s = str(raw or "").strip()
+    s = re.sub(r"[*#`]+", "", s)
+    s = s.strip(" \t\r\n\"'«»„“”„.-—–:;,")
+    s = re.sub(r"[\\/:*?\"<>|\r\n\t]+", " ", s)
+    s = re.sub(r"\s+", " ", s).strip(" .-—–")
+    if len(s) > 60:
+        s = s[:60]
+        if " " in s:
+            s = s.rsplit(" ", 1)[0]
+        s = s.rstrip(" .-—–")
+    return s
+
+
+def _fallback_topic(body: str) -> str:
+    for line in str(body or "").splitlines():
+        line = re.sub(r"^\s*[-•*\d.)]+\s*", "", line).strip()
+        if not line:
+            continue
+        line = re.split(r"(?<=[.!?])\s", line, maxsplit=1)[0]
+        words = line.split()[:10]
+        return sanitize_topic(" ".join(words))
+    return ""
+
+
+def split_ai_topic(text: str) -> tuple:
+    """Ответ ИИ -> (тема, текст конспекта без строки «Тема: …»). Тема всегда непустая,
+    если ответ непустой (запасной вариант — первая фраза конспекта)."""
+    raw = str(text or "").replace("\r\n", "\n").replace("\r", "\n")
+    lines = raw.split("\n")
+    topic = ""
+    out_lines = []
+    removed = False
+    non_empty_seen = 0
+    for i, line in enumerate(lines):
+        if not removed and non_empty_seen < 6:
+            m = _TOPIC_RE.match(line)
+            if m:
+                topic = sanitize_topic(m.group(1))
+                removed = True
+                continue
+        if line.strip():
+            non_empty_seen += 1
+        out_lines.append(line)
+    body = "\n".join(out_lines).strip()
+    # на случай «Тема: …» без переноса строки в начале
+    if not topic and body:
+        body2 = _TOPIC_FALLBACK_RE.sub("", body, count=1).strip()
+        if body2 != body:
+            first, _, rest = body2.partition("\n")
+            topic = sanitize_topic(first)
+            body = rest.strip()
+    if not topic:
+        topic = _fallback_topic(body)
+    return topic, body
+
+
+def ai_prompt_with_topic(prompt: str) -> str:
+    p = (prompt or "").strip()
+    return (p + "\n\n" + TOPIC_INSTRUCTION) if p else TOPIC_INSTRUCTION
 
 def move_to_project(paths, project_dir):
     """Перенести файлы в папку проекта.
@@ -1020,6 +1157,14 @@ def apply_theme(root):
     # ширина при одинаковом width (единицы ширины ttk зависят от шрифта)
     st.configure("Peer.TButton", font=F["btnBold"], padding=(18, 8))
 
+    # кнопка немедленной остановки обработки (красная, белый текст ≥ 4.5:1)
+    st.configure("Danger.TButton", background="#C93B40", foreground="#FFFFFF",
+                 font=F["btnBold"], padding=(18, 8), borderwidth=1,
+                 lightcolor="#C93B40", darkcolor="#C93B40", focuscolor=C["fg"])
+    st.map("Danger.TButton",
+           background=[("active", "#D8484D"), ("pressed", "#A93136"), ("disabled", C["panel"])],
+           foreground=[("disabled", C["muted"])])
+
     # --- чекбоксы: индикатор подсвечивается при отметке ---
     for style_, bgv in (("TCheckbutton", C["bg"]), ("Card.TCheckbutton", C["panel"]),
                         ("TRadiobutton", C["bg"]), ("Card.TRadiobutton", C["panel"])):
@@ -1082,7 +1227,7 @@ def apply_theme(root):
 
 def run_gui():
     import tkinter as tk
-    from tkinter import ttk, filedialog, messagebox
+    from tkinter import ttk, filedialog, messagebox, simpledialog
 
     cfg = {}
     if CFG_PATH.exists():
@@ -1094,31 +1239,37 @@ def run_gui():
 
     root = tk.Tk()
     root.title("Транскрибатор — аудио/видео в текст")
-    root.minsize(1300, 640)
+    root.minsize(1300, 680)
 
     def _restore_geom(key, default_w, default_h):
+        sw, sh = root.winfo_screenwidth(), root.winfo_screenheight()
+        # нижняя панель с тремя рядами кнопок выше, чем раньше: не даём очереди схлопнуться
+        need_h = min(960, max(680, sh - 100))
         g = str(cfg.get(key) or "")
         try:
             w, h = g.lower().split("x", 1)
             w, h = int(w), int(h)
-            if w >= root.winfo_screenwidth() or h >= root.winfo_screenheight():
+            if w <= 100 or h <= 100 or w > sw or h > sh:
                 raise ValueError
-            root.geometry(f"{max(w, 1300)}x{max(h, 640)}")
+            w = max(w, 1300)
+            h = min(max(h, need_h), max(600, sh - 80))
+            root.geometry(f"{w}x{h}")
         except Exception:
-            root.geometry(f"{default_w}x{default_h}")
+            root.geometry(f"{default_w}x{min(default_h, max(600, sh - 80))}")
 
-    _restore_geom("window_size", 1380, 760)
+    _restore_geom("window_size", 1380, 980)
     apply_theme(root)
     dark_titlebar(root)
 
     q = queue.Queue()          # события из рабочих потоков в GUI
     engine = Engine()
     state = {
-        "busy": False, "stop": False, "watching": False,
+        "busy": False, "stop": False, "stop_now": False, "watching": False,
         "watch_dir": cfg.get("watch_dir", ""), "seen": set(),
         "measured": cfg.get("measured", {}),  # "model|device" -> фактор скорости
         "results": {},           # iid -> путь к .txt
         "artifacts": {},         # iid -> {"src","txt","srt","ai"} с текущими путями
+        "topics": {},            # iid -> краткая тема встречи из саммари (для имени файла)
         "last_move_dir": "",     # куда последний раз переносили через окно завершения
         "auto_batch": False,     # текущая порция запущена автоматически (слежение)
         "auto_items": [],        # файлы авто-порции: {"iid","name","files"}
@@ -1135,6 +1286,7 @@ def run_gui():
     v_lang = tk.StringVar(value={"ru": "Русский", "auto": "Авто", "en": "Английский"}.get(cfg.get("language", "ru"), "Русский"))
     v_srt = tk.BooleanVar(value=bool(cfg.get("srt", False)))
     v_struct = tk.BooleanVar(value=bool(cfg.get("structured", True)))
+    v_diar = tk.BooleanVar(value=bool(cfg.get("diarization", False)))
     v_auto = tk.BooleanVar(value=bool(cfg.get("auto_process", True)))
     v_autostart = tk.BooleanVar(value=autostart_enabled())
     v_minimized = tk.BooleanVar(value=bool(cfg.get("start_minimized", False)))
@@ -1192,6 +1344,7 @@ def run_gui():
                 "model": v_model.get(), "device": DEV_MAP[v_dev.get()],
                 "language": v_lang.get() if v_lang.get() != "Авто" else "auto",
                 "srt": v_srt.get(), "structured": v_struct.get(),
+                "diarization": v_diar.get(),
                 "start_minimized": v_minimized.get(),
                 "auto_process": v_auto.get(), "watch_dir": state["watch_dir"],
                 "watching": state["watching"],
@@ -1206,7 +1359,7 @@ def run_gui():
                 "ai_prompt": ai_prompt_text["v"], "whisper_prompt": whisper_prompt_text["v"],
                 "measured": state["measured"],
                 "last_dir": state.get("last_dir") or "",
-                "window_size": state.get("window_size") or "1120x740",
+                "window_size": state.get("window_size") or "1380x980",
                 "settings_size": state.get("settings_size") or "760x820",
             }, ensure_ascii=False, indent=2), encoding="utf-8")
         except Exception:
@@ -1746,6 +1899,8 @@ def run_gui():
                     style="Card.TCheckbutton", command=save_cfg).grid(row=1, column=4, sticky="w", pady=(S["xs"], 0))
     ttk.Checkbutton(card1, text=".txt с таймкодами (структурированный)", variable=v_struct,
                     style="Card.TCheckbutton", command=save_cfg).grid(row=2, column=4, sticky="w", pady=(S["xs"], 0))
+    ttk.Checkbutton(card1, text="разделять по участникам (диаризация)", variable=v_diar,
+                    style="Card.TCheckbutton", command=save_cfg).grid(row=3, column=4, sticky="w", pady=(S["xs"], 0))
     cb_dev.bind("<<ComboboxSelected>>", save_cfg)
     cb_lang.bind("<<ComboboxSelected>>", save_cfg)
 
@@ -1951,9 +2106,9 @@ def run_gui():
     # ----- нижняя панель (пакуем первой, чтобы не обрезалась) -----
     bottom = ttk.Frame(root, padding=(S["xl"], S["s"], S["xl"], S["l"]))
     bottom.pack(side="bottom", fill="x")
-    btns = ttk.Frame(bottom)   # обе строки действий — в одной сетке из 5 равных колонок
+    btns = ttk.Frame(bottom)   # строки действий — в одной сетке из 6 равных колонок
     btns.pack(fill="x")
-    for _c in range(5):
+    for _c in range(6):
         btns.columnconfigure(_c, weight=1, uniform="act", pad=0)
 
     def status(t):
@@ -2045,14 +2200,8 @@ def run_gui():
         else:
             messagebox.showinfo("Транскрибатор", "Папка не найдена: " + str(folder))
 
-    # обе строки действий — в одной сетке из 5 равных колонок (uniform), поэтому
-    # кнопки верхнего и нижнего рядов имеют строго одинаковую ширину
-    btn_start = ttk.Button(btns, text="▶  Начать обработку", style="Accent.TButton",
-                           command=lambda: start_processing(auto=False))
-    btn_start.grid(row=0, column=0, sticky="ew", padx=(S["xs"], S["xs"]), pady=(0, S["xs"]))
-    btn_stop = ttk.Button(btns, text="■ Стоп после текущего", style="Peer.TButton",
-                          command=lambda: state.update(stop=True))
-    btn_stop.grid(row=0, column=1, sticky="ew", padx=(S["xs"], S["xs"]), pady=(0, S["xs"]))
+    # строки действий — в одной сетке из 6 равных колонок (uniform), поэтому
+    # кнопки во всех рядах имеют строго одинаковую ширину
     def remove_selected():
         """Убрать выбранные строки из очереди (только те, что ещё не в работе)."""
         removed, skipped = 0, 0
@@ -2064,21 +2213,235 @@ def run_gui():
             state["seen"].add(str(iid))  # слежение не должно добавить его снова
             state["results"].pop(iid, None)
             state["artifacts"].pop(iid, None)
+            state["topics"].pop(iid, None)
             tree.delete(iid)
             removed += 1
         if removed:
             update_total()
             status(f"Убрано из очереди: {removed}" + (f", пропущено (уже в работе): {skipped}" if skipped else ""))
         elif skipped:
-            status("Файл уже обрабатывается — дождитесь завершения или нажмите «Стоп»")
+            status("Файл уже обрабатывается — дождитесь завершения или нажмите «Остановить обработку»")
 
+    def stop_now():
+        if not state["busy"]:
+            status("Обработка не идёт")
+            return
+        state["stop_now"] = True
+        state["stop"] = True
+        status("Останавливаю обработку…")
+
+    def retry_selected():
+        """Сбросить выбранные строки в «ожидает» и запустить обработку заново
+        (например, с другой моделью распознавания или другими настройками ИИ)."""
+        if state["busy"]:
+            status("Идёт обработка — сначала остановите её или дождитесь завершения")
+            return
+        sel = tree.selection()
+        if not sel:
+            status("Выберите в очереди файлы для повторной обработки")
+            return
+        n = 0
+        for iid in sel:
+            vals = list(tree.item(iid, "values"))
+            if vals[3] == "обрабатываю…":
+                continue
+            p = Path(iid)
+            dur = probe_duration(p)
+            est = estimate(v_model.get(), resolved_dev(), dur)
+            vals[0] = p.name
+            vals[2] = "≈ " + fmt_time(est) if est else "?"
+            vals[3] = "ожидает"
+            vals[4] = ""
+            tree.item(iid, values=vals, tags=("wait",))
+            state["results"].pop(iid, None)
+            state["artifacts"].pop(iid, None)
+            state["topics"].pop(iid, None)
+            n += 1
+        if n:
+            status(f"Повторная обработка: {n} файл(ов) — запускаю…")
+            start_processing(auto=False)
+        else:
+            status("Выбранные файлы сейчас обрабатываются")
+
+    def play_selected():
+        sel = tree.selection()
+        if not sel:
+            messagebox.showinfo("Транскрибатор", "Выберите файл в списке.")
+            return
+        p = Path(sel[0])
+        if p.exists():
+            try_open(p)
+        else:
+            messagebox.showinfo("Транскрибатор", "Файл не найден:\n" + str(p))
+
+    def rename_selected():
+        sel = tree.selection()
+        if len(sel) != 1:
+            status("Для переименования выберите один файл в очереди")
+            return
+        iid = sel[0]
+        if tree.item(iid, "values")[3] == "обрабатываю…":
+            status("Файл обрабатывается — переименование недоступно")
+            return
+        old = Path(iid)
+        new_stem = simpledialog.askstring("Переименовать", "Новое имя файла (без расширения):",
+                                          initialvalue=old.stem, parent=root)
+        if new_stem is None:
+            return
+        new_stem = re.sub(r'[\\/:*?"<>|\r\n\t]+', " ", new_stem).strip(" .")
+        if not new_stem:
+            messagebox.showwarning("Транскрибатор", "Имя файла не может быть пустым.")
+            return
+        new = old.with_name(new_stem + old.suffix)
+        if new == old:
+            return
+        if new.exists():
+            messagebox.showwarning("Транскрибатор", "Файл с таким именем уже существует:\n" + str(new))
+            return
+        try:
+            old.rename(new)
+        except OSError as e:
+            messagebox.showwarning("Транскрибатор", "Не удалось переименовать файл:\n" + str(e))
+            return
+        vals = list(tree.item(iid, "values"))
+        tags = tree.item(iid, "tags")
+        idx = tree.index(iid)
+        topic = state["topics"].get(iid)
+        vals[0] = new.name + (f" — {topic}" if topic else "")
+        tree.delete(iid)
+        tree.insert("", idx, iid=str(new), values=vals, tags=tags)
+        for store in ("results", "artifacts", "topics"):
+            if iid in state[store]:
+                state[store][str(new)] = state[store].pop(iid)
+        art = state["artifacts"].get(str(new))
+        if isinstance(art, dict) and str(art.get("src", "")) == str(old):
+            art["src"] = str(new)
+        state["seen"].add(str(new))
+        state["seen"].add(str(old))
+        tree.selection_set(str(new))
+        status(f"Переименовано: {old.name} → {new.name}")
+
+    def delete_selected():
+        sel = list(tree.selection())
+        if not sel:
+            status("Выберите файлы в очереди для удаления")
+            return
+        todo = [iid for iid in sel if tree.item(iid, "values")[3] != "обрабатываю…"]
+        if not todo:
+            status("Файл обрабатывается — удаление недоступно")
+            return
+        names = "\n".join("• " + Path(iid).name for iid in todo[:10])
+        if len(todo) > 10:
+            names += f"\n… и ещё {len(todo) - 10}"
+        if not messagebox.askyesno("Удалить файлы",
+                                   "Удалить выбранные файлы с диска?\n\n" + names +
+                                   "\n\nРезультаты распознавания останутся на месте.",
+                                   parent=root, icon="warning"):
+            return
+        deleted, failed = 0, []
+        for iid in todo:
+            p = Path(iid)
+            try:
+                if p.exists():
+                    p.unlink()
+                deleted += 1
+            except OSError as e:
+                failed.append(f"{p.name}: {e}")
+                continue
+            state["seen"].add(str(iid))
+            state["results"].pop(iid, None)
+            state["artifacts"].pop(iid, None)
+            state["topics"].pop(iid, None)
+            tree.delete(iid)
+        update_total()
+        if failed:
+            log("удаление файлов:", failed)
+            messagebox.showwarning("Транскрибатор", "Не удалось удалить:\n" + "\n".join(failed[:8]), parent=root)
+        status(f"Удалено файлов: {deleted}" + (f", ошибок: {len(failed)}" if failed else ""))
+
+    def send_selected():
+        """Скопировать исходник и готовые результаты выбранных строк в выбранную папку."""
+        sel = list(tree.selection())
+        if not sel:
+            status("Выберите файлы в очереди для пересылки")
+            return
+        d = filedialog.askdirectory(parent=root, title="Куда переслать выбранные файлы",
+                                    initialdir=dialog_dir())
+        if not d:
+            return
+        dest = Path(d)
+        copied, failed = 0, 0
+
+        def unique_dst(name):
+            cand = dest / name
+            n = 1
+            while cand.exists():
+                cand = dest / f"{Path(name).stem} ({n}){Path(name).suffix}"
+                n += 1
+            return cand
+
+        for iid in sel:
+            files = []
+            src = Path(iid)
+            if src.exists():
+                files.append(src)
+            for key in ("txt", "srt", "ai"):
+                ap = artifact_path(iid, key)
+                if ap and ap.exists() and ap not in files:
+                    files.append(ap)
+            for f in files:
+                try:
+                    shutil.copy2(f, unique_dst(f.name))
+                    copied += 1
+                except OSError as e:
+                    log("пересылка:", f, e)
+                    failed += 1
+        status(f"Переслано файлов: {copied} → {dest}" + (f" (ошибок: {failed})" if failed else ""))
+
+    def explorer_selected():
+        sel = tree.selection()
+        if not sel:
+            messagebox.showinfo("Транскрибатор", "Выберите файл в списке.")
+            return
+        p = Path(sel[0])
+        if not p.exists():
+            messagebox.showinfo("Транскрибатор", "Файл не найден:\n" + str(p))
+            return
+        try:
+            if IS_WIN:
+                subprocess.Popen(["explorer", "/select,", str(p)])
+            else:
+                try_open(p.parent)
+        except Exception as e:
+            log("проводник:", e)
+            try_open(p.parent)
+
+    btn_start = ttk.Button(btns, text="▶  Начать обработку", style="Accent.TButton",
+                           command=lambda: start_processing(auto=False))
+    btn_start.grid(row=0, column=0, columnspan=2, sticky="ew", padx=(S["xs"], S["xs"]), pady=(0, S["xs"]))
+    btn_stop_now = ttk.Button(btns, text="■ Остановить обработку", style="Danger.TButton",
+                              command=stop_now)
+    btn_stop_now.grid(row=0, column=2, columnspan=2, sticky="ew", padx=(S["xs"], S["xs"]), pady=(0, S["xs"]))
+    btn_retry = ttk.Button(btns, text="↻  Повторить обработку", style="Peer.TButton",
+                           command=retry_selected)
+    btn_retry.grid(row=0, column=4, columnspan=2, sticky="ew", padx=(S["xs"], S["xs"]), pady=(0, S["xs"]))
+    btn_stop = ttk.Button(btns, text="■  Стоп после текущего", style="Peer.TButton",
+                          command=lambda: state.update(stop=True))
+    btn_stop.grid(row=1, column=0, columnspan=2, sticky="ew", padx=(S["xs"], S["xs"]), pady=(0, S["xs"]))
     u_remove = ttk.Button(btns, text="✕  Убрать из очереди", command=remove_selected)
     u_clean = ttk.Button(btns, text="Очистить готовые", command=clear_done)
     u_result = ttk.Button(btns, text="Открыть результат", command=open_result)
     u_ai = ttk.Button(btns, text="Открыть конспект", command=open_ai)
+    for _i, _b in enumerate((u_remove, u_clean, u_result, u_ai)):
+        _b.grid(row=1, column=2 + _i, sticky="ew", padx=(S["xs"], S["xs"]), pady=(0, S["xs"]))
     u_folder = ttk.Button(btns, text="Папка с результатом", command=open_folder)
-    for _i, _b in enumerate((u_remove, u_clean, u_result, u_ai, u_folder)):
-        _b.grid(row=1, column=_i, sticky="ew", padx=(S["xs"], S["xs"]))
+    u_play = ttk.Button(btns, text="▶  Проиграть", command=play_selected)
+    u_rename = ttk.Button(btns, text="Переименовать", command=rename_selected)
+    u_delete = ttk.Button(btns, text="Удалить файл", command=delete_selected)
+    u_send = ttk.Button(btns, text="Переслать в папку…", command=send_selected)
+    u_explorer = ttk.Button(btns, text="Показать в папке", command=explorer_selected)
+    for _i, _b in enumerate((u_folder, u_play, u_rename, u_delete, u_send, u_explorer)):
+        _b.grid(row=2, column=_i, sticky="ew", padx=(S["xs"], S["xs"]))
 
     bar = ttk.Progressbar(bottom, mode="determinate", style="accent.Horizontal.TProgressbar")
     bar.pack(fill="x", pady=(S["l"], S["s"]))
@@ -2190,10 +2553,11 @@ def run_gui():
             "oc_conn": v_oc_conn.get(), "oc_url": v_oc_url.get().strip(),
             "oc_key": load_oc_key(), "oc_variant": v_oc_variant.get().strip(),
             "go_model": v_go_model.get().strip(), "go_effort": v_go_effort.get().strip(),
-            "whisper_prompt": whisper_prompt_text["v"],
+            "whisper_prompt": whisper_prompt_text["v"], "diar": v_diar.get(),
         }
         state["busy"] = True
         state["stop"] = False
+        state["stop_now"] = False
         state["auto_batch"] = auto
         state["auto_items"] = []
         btn_start.config(state="disabled")
@@ -2207,7 +2571,21 @@ def run_gui():
             q.put(("engine", dev))
             lang = opts["lang"]
             proj = opts["project_dir"]
+            diar_ok = bool(opts.get("diar"))
+            if diar_ok:
+                try:
+                    from diarization import ensure_diarization_models
+                    ensure_diarization_models(BASE, status=lambda t: q.put(("status", t)))
+                except Exception as e:
+                    log("диаризация (модели):", traceback.format_exc())
+                    diar_ok = False
+                    q.put(("status", "Диаризация недоступна: " + str(e)[:110]))
+            ai_prompt_eff = ai_prompt_with_topic(opts["ai_prompt"])
+            stopped_now = False
             for iid in pending:
+                if state.get("stop_now"):
+                    stopped_now = True
+                    break
                 if state["stop"]:
                     q.put(("row", iid, "пропущен"))
                     continue
@@ -2217,30 +2595,49 @@ def run_gui():
                 t0 = time.time()
                 try:
                     dur = probe_duration(p)
-                    segs = engine.transcribe(p, lang, progress=lambda f: q.put(("progress", f)),
-                                             prompt=opts["whisper_prompt"])
+
+                    def _prog(f):
+                        if state.get("stop_now"):
+                            raise ProcessingStopped()
+                        q.put(("progress", f))
+
+                    segs3 = engine.transcribe(p, lang, progress=_prog, prompt=opts["whisper_prompt"])
+                    if state.get("stop_now"):
+                        raise ProcessingStopped()
+                    segs = [(a, b, t, None) for (a, b, t) in segs3]
+                    if diar_ok and any(str(t).strip() for a, b, t, spk in segs):
+                        try:
+                            q.put(("status", f"Определяю участников: {p.name}"))
+                            from audio_utils import decode_audio_16k
+                            from diarization import diarize_samples, label_segments
+                            pcm = decode_audio_16k(p)
+                            if state.get("stop_now"):
+                                raise ProcessingStopped()
+                            diar = diarize_samples(
+                                pcm, BASE, status=lambda t: q.put(("status", t)),
+                                should_stop=lambda: bool(state.get("stop_now")))
+                            if state.get("stop_now"):
+                                raise ProcessingStopped()
+                            segs = label_segments(segs, diar)
+                            q.put(("progress", 1.0))
+                        except ProcessingStopped:
+                            raise
+                        except Exception as e:
+                            log("диаризация:", traceback.format_exc())
+                            q.put(("status", "Диаризация не удалась: " + str(e)[:110]))
                     dt = time.time() - t0
-                    txt_path = p.with_suffix(".txt")
-                    plain_text = " ".join(s[2] for s in segs).strip()
-                    if opts["structured"]:
-                        txt_path.write_text(
-                            "\n".join(f"[{fmt_dur(a)} – {fmt_dur(b)}] {t}" for a, b, t in segs) + "\n",
-                            encoding="utf-8")
-                    else:
-                        txt_path.write_text(plain_text + "\n", encoding="utf-8")
-                    srt_path = None
-                    if opts["srt"]:
-                        srt_path = p.with_suffix(".srt")
-                        srt_path.write_text("\n".join(
-                            f"{i}\n{srt_ts(a)} --> {srt_ts(b)}\n{t}\n"
-                            for i, (a, b, t) in enumerate(segs, 1)), encoding="utf-8")
-                    ai_path = None
+                    plain_text = format_segments_plain(segs)
+                    ai_out = None
+                    topic = ""
+                    ai_body = None
                     if opts["ai_on"] and plain_text:
+                        if state.get("stop_now"):
+                            raise ProcessingStopped()
                         if opts["ai_mode"] == "api" and load_key():
                             q.put(("status", f"ИИ-обработка ({opts['ai_model']}): {p.name}"))
                             try:
                                 ai_out = run_kimi_text(opts["ai_region"], opts["ai_model"],
-                                                       opts["ai_prompt"], plain_text)
+                                                       ai_prompt_eff, plain_text)
                             except RuntimeError as e:
                                 ai_out = None
                                 q.put(("status", "Kimi API: " + str(e)))
@@ -2249,7 +2646,7 @@ def run_gui():
                             q.put(("status", f"OpenCode Go ({opts['go_model']}{lvl}): {p.name}"))
                             try:
                                 ai_out = run_opencode_go(opts["go_model"],
-                                                         opts["go_effort"], opts["ai_prompt"], plain_text)
+                                                         opts["go_effort"], ai_prompt_eff, plain_text)
                             except RuntimeError as e:
                                 ai_out = None
                                 msg = str(e)
@@ -2262,23 +2659,39 @@ def run_gui():
                                 model_full = model_full + "#" + opts["oc_variant"]
                             q.put(("status", f"OpenCode server ({model_full or 'модель по умолчанию'}): {p.name}"))
                             ai_out = run_opencode_server(opts["oc_url"], opts["oc_key"],
-                                                         model_full, opts["ai_prompt"], plain_text)
+                                                         model_full, ai_prompt_eff, plain_text)
                         elif opts["ai_mode"] == "opencode" and opts["oc_cli"].strip():
                             model_full = opts["oc_model"].strip()
                             if opts["oc_variant"] and "#" not in model_full:
                                 model_full = model_full + "#" + opts["oc_variant"]
                             q.put(("status", f"OpenCode ({model_full or 'модель по умолчанию'}): {p.name}"))
                             ai_out = run_opencode(opts["oc_cli"].strip(), model_full,
-                                                  opts["ai_prompt"], plain_text)
+                                                  ai_prompt_eff, plain_text)
                         elif opts["ai_mode"] != "api" and opts["ai_cmd"].strip():
                             q.put(("status", f"ИИ-обработка: {p.name}"))
-                            ai_out = run_ai(opts["ai_cmd"], opts["ai_prompt"], plain_text)
+                            ai_out = run_ai(opts["ai_cmd"], ai_prompt_eff, plain_text)
                         else:
                             ai_out = None
                             q.put(("status", "ИИ-обработка включена, но не задан ключ/команда — пропускаю"))
+                        if state.get("stop_now"):
+                            raise ProcessingStopped()
                         if ai_out:
-                            ai_path = p.with_suffix(".ai.txt")
-                            ai_path.write_text(ai_out + "\n", encoding="utf-8")
+                            topic, ai_body = split_ai_topic(ai_out)
+                    stem = p.stem + (f" — {topic}" if topic else "")
+                    txt_path = p.with_name(stem + ".txt")
+                    if opts["structured"]:
+                        txt_path.write_text(format_segments_structured(segs) + "\n", encoding="utf-8")
+                    else:
+                        txt_path.write_text(plain_text + "\n", encoding="utf-8")
+                    srt_path = None
+                    if opts["srt"]:
+                        srt_path = p.with_name(stem + ".srt")
+                        srt_path.write_text(format_segments_srt(segs), encoding="utf-8")
+                    ai_path = None
+                    if ai_out:
+                        ai_path = p.with_name(stem + ".ai.txt")
+                        ai_text = (f"Тема: {topic}\n\n" if topic else "") + (ai_body or ai_out).strip() + "\n"
+                        ai_path.write_text(ai_text, encoding="utf-8")
                     moved_note = ""
                     artifacts = {"src": p, "txt": txt_path}
                     if srt_path:
@@ -2303,11 +2716,17 @@ def run_gui():
                         state["measured"][key] = round(f_new if old is None else (old + f_new) / 2, 2)
                         save_cfg()
                     q.put(("done", iid, dt, str(txt_path), moved_note,
-                           {k: str(v) for k, v in artifacts.items()}))
+                           {k: str(v) for k, v in artifacts.items()}, topic))
+                except ProcessingStopped:
+                    q.put(("row", iid, "ожидает"))
+                    q.put(("status", "Обработка остановлена"))
+                    stopped_now = True
+                    break
                 except Exception as e:
                     log(traceback.format_exc())
                     q.put(("row", iid, "ошибка: " + str(e)[:60]))
-            q.put(("status", "Обработка завершена"))
+            if not stopped_now:
+                q.put(("status", "Обработка завершена"))
         except Exception as e:
             log(traceback.format_exc())
             msg = str(e)
@@ -2470,15 +2889,22 @@ def run_gui():
                     if str(ev[2]).startswith("ошибка"):
                         status("Файл не обработан — подробности в transcriber.log")
                 elif kind == "done":
-                    _, iid, dt, txt, note, files = ev
+                    _, iid, dt, txt, note, files, topic = ev
+                    topic = topic or ""
                     vals = list(tree.item(iid, "values"))
+                    # в поле «ФАЙЛ» добавляется краткая тема встречи из саммари — проще искать
+                    vals[0] = Path(iid).name + (f" — {topic}" if topic else "")
                     vals[3] = "готово → " + Path(txt).name + note
                     vals[4] = fmt_time(dt)
                     tree.item(iid, values=vals, tags=("done",))
                     state["results"][iid] = txt
                     state["artifacts"][iid] = dict(files)
+                    if topic:
+                        state["topics"][iid] = topic
+                    else:
+                        state["topics"].pop(iid, None)
                     if state["auto_batch"]:
-                        state["auto_items"].append({"iid": iid, "name": Path(iid).name, "files": files})
+                        state["auto_items"].append({"iid": iid, "name": vals[0], "files": files})
                     status(f"Готово: {Path(iid).name} за {fmt_time(dt)} — двойной клик открывает текст")
                     bar["value"] = 0
                 elif kind == "progress":
@@ -2550,6 +2976,7 @@ def run_gui():
                     break
                 elif kind == "idle":
                     state["busy"] = False
+                    state["stop_now"] = False
                     btn_start.config(state="normal")
                     update_total()
                     # если за время обработки в очередь упали новые файлы — продолжить автоматически

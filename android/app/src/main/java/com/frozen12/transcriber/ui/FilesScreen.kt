@@ -236,10 +236,17 @@ private fun FormatCard(vm: AppViewModel, state: UiState) {
             supporting = "Отдельный файл субтитров рядом с текстом",
         )
         CheckRow(
+            label = "разделять по участникам (диаризация)",
+            checked = state.diarization,
+            onChange = { vm.setDiarization(it) },
+            supporting = if (state.diarizationReady) "Подписи «Участник 1, 2…» в тексте, субтитрах и саммари"
+            else "Подписи «Участник 1, 2…» в тексте и субтитрах · модели ~35 МБ скачаются при первом использовании",
+        )
+        CheckRow(
             label = "саммари (конспект) нейросетью",
             checked = state.aiEnabled,
             onChange = { vm.setAiEnabled(it) },
-            supporting = "Ответ сохранится в <имя>.ai.txt и появится вкладкой «Саммари»",
+            supporting = "Краткая тема встречи добавится в имя файла; ответ сохранится в <имя>.ai.txt",
         )
         if (state.aiEnabled) {
             Spacer(Modifier.height(4.dp))
@@ -312,7 +319,7 @@ private fun fmtReal(sec: Double): String =
     if (sec < 60) "%.1f с".format(sec).replace('.', ',') else Formats.fmtDur(sec)
 
 @Composable
-private fun ActionChip(text: String, icon: ImageVector, color: Color = Palette.accent2, onClick: () -> Unit) {
+internal fun ActionChip(text: String, icon: ImageVector, color: Color = Palette.accent2, onClick: () -> Unit) {
     val shape = RoundedCornerShape(12.dp)
     Surface(
         color = Palette.panel2,
@@ -338,7 +345,7 @@ private fun QueueItemCard(vm: AppViewModel, item: QueueItem) {
         Row(verticalAlignment = Alignment.Top) {
             Column(Modifier.weight(1f)) {
                 Text(
-                    item.name,
+                    item.displayName(),
                     color = Palette.fg,
                     fontWeight = FontWeight.SemiBold,
                     fontSize = 16.sp,
@@ -390,9 +397,9 @@ private fun QueueItemCard(vm: AppViewModel, item: QueueItem) {
                     ActionChip("Саммари", AppIcons.Sparkles) { vm.openResult(item.id, showAi = true) }
                 }
                 ActionChip("Поделиться", AppIcons.Share) {
-                    val base = item.name.substringBeforeLast('.', item.name)
-                    ResultExporter.shareText(ctx, base + ".txt", "text/plain", item.resultText ?: "")
+                    ResultExporter.shareText(ctx, item.resultBase() + ".txt", "text/plain", item.resultText ?: "")
                 }
+                ActionChip("Повторить", AppIcons.Refresh) { vm.reprocessItem(item.id) }
             }
             if (item.aiError != null && item.aiText.isNullOrBlank()) {
                 Spacer(Modifier.height(8.dp))
@@ -407,6 +414,16 @@ private fun QueueItemCard(vm: AppViewModel, item: QueueItem) {
                 fontSize = 13.sp,
                 lineHeight = 18.sp,
             )
+        }
+        if (item.status == ItemStatus.ERROR || item.status == ItemStatus.SKIPPED) {
+            Spacer(Modifier.height(10.dp))
+            FlowRow(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                ActionChip("Повторить", AppIcons.Refresh) { vm.reprocessItem(item.id) }
+            }
         }
     }
 }
@@ -460,33 +477,56 @@ private fun BottomActionBar(vm: AppViewModel, state: UiState) {
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
         )
-        PrimaryButton(
-            text = "Начать обработку",
-            icon = AppIcons.Play,
-            onClick = { vm.startProcessing() },
-            enabled = !state.busy && !state.downloading && !recording && hasPending,
-            containerColor = Palette.green,
-            contentColor = Palette.onGreen,
-            modifier = Modifier.fillMaxWidth(),
-            height = 58.dp,
-        )
-        Spacer(Modifier.height(8.dp))
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            SecondaryButton(
-                text = "Стоп после текущего",
+        if (state.busy) {
+            PrimaryButton(
+                text = if (state.stopNowRequested) "Остановка…" else "Остановить обработку",
                 icon = AppIcons.Stop,
-                onClick = { vm.requestStop() },
-                enabled = state.busy && !state.stopRequested,
-                modifier = Modifier.weight(1f),
-                height = 48.dp,
+                onClick = { vm.stopProcessingNow() },
+                enabled = !state.stopNowRequested,
+                containerColor = Palette.record,
+                contentColor = Color.White,
+                modifier = Modifier.fillMaxWidth(),
+                height = 58.dp,
+            )
+            Spacer(Modifier.height(8.dp))
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                SecondaryButton(
+                    text = "Стоп после текущего",
+                    icon = AppIcons.Stop,
+                    onClick = { vm.requestStop() },
+                    enabled = !state.stopRequested,
+                    modifier = Modifier.weight(1f),
+                    height = 48.dp,
+                )
+                if (hasDone) {
+                    TextButton(
+                        onClick = { vm.clearFinished() },
+                        enabled = false,
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                    ) {
+                        Text("Очистить готовые", color = Palette.field, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+            }
+        } else {
+            PrimaryButton(
+                text = "Начать обработку",
+                icon = AppIcons.Play,
+                onClick = { vm.startProcessing() },
+                enabled = !state.downloading && !recording && hasPending,
+                containerColor = Palette.green,
+                contentColor = Palette.onGreen,
+                modifier = Modifier.fillMaxWidth(),
+                height = 58.dp,
             )
             if (hasDone) {
-                TextButton(
-                    onClick = { vm.clearFinished() },
-                    enabled = !state.busy,
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                ) {
-                    Text("Очистить готовые", color = if (state.busy) Palette.field else Palette.accent2, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                Row(Modifier.fillMaxWidth().padding(top = 4.dp), horizontalArrangement = Arrangement.End) {
+                    TextButton(
+                        onClick = { vm.clearFinished() },
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                    ) {
+                        Text("Очистить готовые", color = Palette.accent2, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                    }
                 }
             }
         }
