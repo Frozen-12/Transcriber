@@ -455,11 +455,17 @@ private fun AiSettingsCard(vm: AppViewModel, state: UiState) {
     }
 }
 
+/** Выпадающий список готовых шаблонов промпта (используется в «Файлах» и в «Настройках»). */
 @Composable
-private fun PromptTemplatePicker(currentId: String, onPick: (String) -> Unit) {
+internal fun PromptTemplatePicker(
+    currentId: String,
+    onPick: (String) -> Unit,
+    modifier: Modifier = Modifier,
+    label: String = "Выберите ситуацию",
+) {
     var expanded by remember { mutableStateOf(false) }
     val current = PromptTemplates.byId(currentId)
-    Box(Modifier.fillMaxWidth()) {
+    Box(modifier.fillMaxWidth()) {
         Row(
             Modifier.fillMaxWidth().heightIn(min = 56.dp)
                 .clip(RoundedCornerShape(14.dp))
@@ -470,7 +476,7 @@ private fun PromptTemplatePicker(currentId: String, onPick: (String) -> Unit) {
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Column(Modifier.weight(1f)) {
-                Text("Выберите ситуацию", color = Palette.muted, fontSize = 12.sp)
+                Text(label, color = Palette.muted, fontSize = 12.sp)
                 Text(
                     current?.title ?: PromptTemplates.CUSTOM_TITLE,
                     color = Palette.fg,
@@ -566,7 +572,7 @@ private fun AboutCard() {
     SectionCard {
         SectionLabel("О программе")
         Spacer(Modifier.height(8.dp))
-        Text("Умный диктофон · версия 1.6.0", color = Palette.fg, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+        Text("Умный диктофон · версия 1.6.1", color = Palette.fg, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
         Spacer(Modifier.height(6.dp))
         Text(
             "Запись с микрофона, импорт из Диктофона, распознавание и конспект. " +

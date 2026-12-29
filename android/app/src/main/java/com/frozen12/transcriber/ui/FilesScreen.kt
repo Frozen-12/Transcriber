@@ -46,6 +46,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import com.frozen12.transcriber.engine.Formats
+import com.frozen12.transcriber.engine.PromptTemplates
 import com.frozen12.transcriber.engine.TranscriberModel
 import com.frozen12.transcriber.export.ResultExporter
 import kotlin.math.roundToInt
@@ -269,6 +270,21 @@ private fun FormatCard(vm: AppViewModel, state: UiState) {
                     LinkButton("Настроить") { vm.setTab(MainTab.SETTINGS) }
                 }
             }
+            // Смена шаблона промпта прямо здесь, без захода в настройки
+            Spacer(Modifier.height(10.dp))
+            PromptTemplatePicker(
+                currentId = state.aiPromptTemplate,
+                onPick = { id -> vm.selectAiPromptTemplate(id) },
+                label = "Шаблон промпта — нажмите, чтобы сменить",
+            )
+            val tpl = PromptTemplates.byId(state.aiPromptTemplate)
+            Spacer(Modifier.height(6.dp))
+            Text(
+                tpl?.hint ?: "Свой текст промпта — изменить его можно в «Настройках».",
+                color = Palette.muted,
+                fontSize = 13.sp,
+                lineHeight = 19.sp,
+            )
         }
         Text(
             "Распознанный текст и файлы сохраняются в «Загрузки/Transcriber».",

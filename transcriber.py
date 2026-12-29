@@ -1573,6 +1573,7 @@ def run_gui():
                 if not _t or _t[3].strip() != ai_prompt_text["v"]:
                     ai_template_id["v"] = ai_prompt_template_id_for(ai_prompt_text["v"])
             whisper_prompt_text["v"] = txt_whisper.get("1.0", "end").strip()
+            state["_sync_settings_prompt"] = None
             for _k in ("go_model_box_real", "upd_go_efforts", "refresh_go_state"):
                 state[_k] = None  # виджеты уничтожаются — poll их трогать не должен
             save_cfg()
@@ -2013,6 +2014,16 @@ def run_gui():
             t = ai_prompt_template_by_id(tid)
             v_tpl_hint.set(t[2] if t else "Свой текст промпта — отредактируйте поле ниже.")
 
+        def _set_prompt_text_silent(text):
+            _prompt_busy[0] = True
+            txt_prompt.delete("1.0", "end")
+            txt_prompt.insert("1.0", text)
+            txt_prompt.edit_modified(False)
+            _prompt_busy[0] = False
+
+        # главное окно может сменить шаблон, пока окно настроек открыто — обновляем поле промпта
+        state["_sync_settings_prompt"] = _set_prompt_text_silent
+
         def _on_tpl_change(*_):
             label = v_prompt_tpl.get()
             t = next((x for x in AI_PROMPT_TEMPLATES if x[1] == label), None)
@@ -2023,12 +2034,8 @@ def run_gui():
                 return
             ai_template_id["v"] = t[0]
             _set_tpl_hint(t[0])
-            _prompt_busy[0] = True
-            txt_prompt.delete("1.0", "end")
-            txt_prompt.insert("1.0", t[3])
-            txt_prompt.edit_modified(False)
             ai_prompt_text["v"] = t[3]
-            _prompt_busy[0] = False
+            _set_prompt_text_silent(t[3])
             save_cfg()
 
         def _on_prompt_edit(*_):
@@ -2095,13 +2102,42 @@ def run_gui():
     cb_dev.grid(row=1, column=1, sticky="w", padx=(S["m"], 0), pady=(S["xs"], 0))
     cb_lang = ttk.Combobox(card1, textvariable=v_lang, values=list(LANG_MAP), width=11, state="readonly")
     cb_lang.grid(row=1, column=2, sticky="w", padx=(S["m"], 0), pady=(S["xs"], 0))
-    ttk.Separator(card1, orient="vertical").grid(row=0, column=3, rowspan=2, sticky="ns", padx=(S["l"], S["xl"]))
+    ttk.Separator(card1, orient="vertical").grid(row=0, column=3, rowspan=6, sticky="ns", padx=(S["l"], S["xl"]))
     ttk.Checkbutton(card1, text="субтитры .srt", variable=v_srt,
                     style="Card.TCheckbutton", command=save_cfg).grid(row=1, column=4, sticky="w", pady=(S["xs"], 0))
     ttk.Checkbutton(card1, text=".txt с таймкодами (структурированный)", variable=v_struct,
                     style="Card.TCheckbutton", command=save_cfg).grid(row=2, column=4, sticky="w", pady=(S["xs"], 0))
     ttk.Checkbutton(card1, text="разделять по участникам (диаризация)", variable=v_diar,
                     style="Card.TCheckbutton", command=save_cfg).grid(row=3, column=4, sticky="w", pady=(S["xs"], 0))
+
+    def on_main_tpl(*_):
+        """Смена шаблона промпта прямо в главном окне (без захода в настройки)."""
+        label = v_prompt_tpl.get()
+        t = next((x for x in AI_PROMPT_TEMPLATES if x[1] == label), None)
+        if not t:
+            ai_template_id["v"] = "custom"
+            v_tpl_hint.set("Свой текст промпта — отредактируйте поле ниже.")
+            status("Свой текст промпта можно изменить в «Настройках»")
+            save_cfg()
+            return
+        ai_template_id["v"] = t[0]
+        ai_prompt_text["v"] = t[3]
+        v_tpl_hint.set(t[2])
+        _sync = state.get("_sync_settings_prompt")
+        if callable(_sync):
+            _sync(t[3])
+        status("Шаблон промпта: " + t[1] + " (текст промпта — в «Настройках»)")
+        save_cfg()
+
+    ttk.Label(card1, text="ШАБЛОН ПРОМПТА (ИИ)", style="CardKicker.TLabel").grid(
+        row=4, column=4, sticky="w", padx=(S["xl"], 0), pady=(S["m"], 0))
+    cb_tpl_main = ttk.Combobox(
+        card1, textvariable=v_prompt_tpl, state="readonly", width=30,
+        values=[t[1] for t in AI_PROMPT_TEMPLATES] + [AI_PROMPT_CUSTOM_LABEL])
+    cb_tpl_main.grid(row=5, column=4, sticky="w", padx=(S["xl"], 0), pady=(S["xs"], 0))
+    cb_tpl_main.bind("<<ComboboxSelected>>", on_main_tpl)
+    cb_tpl_main.bind("<MouseWheel>", lambda e: "break")  # колесо не должно случайно менять шаблон
+
     cb_dev.bind("<<ComboboxSelected>>", save_cfg)
     cb_lang.bind("<<ComboboxSelected>>", save_cfg)
 
