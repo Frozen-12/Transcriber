@@ -14,6 +14,8 @@ import com.frozen12.transcriber.engine.SpeakerSpan
 import com.frozen12.transcriber.engine.TinyAsrEngine
 import com.frozen12.transcriber.recorder.LocalRecordings
 import com.frozen12.transcriber.recorder.WavFileWriter
+import com.frozen12.transcriber.ui.ProcessingIndicator
+import com.frozen12.transcriber.ui.processingIndicator
 import com.sun.net.httpserver.HttpServer
 import org.json.JSONArray
 import org.json.JSONObject
@@ -442,5 +444,43 @@ class FeaturesJvmTest {
         } finally {
             dir.deleteRecursively()
         }
+    }
+
+    @Test
+    fun processingIndicatorShowsStagesAndAnimatedState() {
+        assertEquals(null, processingIndicator(false, null, null, "GigaAM-v4", null))
+        // загрузка модели до появления активного элемента — анимированный индикатор
+        assertEquals(
+            ProcessingIndicator("Подготовка модели · GigaAM-v4…", null),
+            processingIndicator(true, null, "Подготовка модели", "GigaAM-v4", null),
+        )
+        // скачивание модели — измеримый прогресс
+        assertEquals(
+            ProcessingIndicator("Скачивание модели · 35%", 0.35f),
+            processingIndicator(true, 0.35f, "Подготовка модели", "GigaAM-v4", null),
+        )
+        // декодирование и первый сегмент — этап без процентов
+        assertEquals(
+            ProcessingIndicator("Декодирование аудио…", null),
+            processingIndicator(true, null, "Декодирование аудио", "GigaAM-v4", 0f),
+        )
+        assertEquals(
+            ProcessingIndicator("Распознавание…", null),
+            processingIndicator(true, null, "Распознавание", "GigaAM-v4", 0f),
+        )
+        // пошли проценты распознавания
+        assertEquals(
+            ProcessingIndicator("Распознавание · 42%", 0.42f),
+            processingIndicator(true, null, "Распознавание", "GigaAM-v4", 0.42f),
+        )
+        assertEquals(
+            ProcessingIndicator("Определение участников · 80%", 0.8f),
+            processingIndicator(true, null, "Определение участников", "GigaAM-v4", 0.8f),
+        )
+        // ИИ-саммари — без процентов, чтобы не показывать ложные 100%
+        assertEquals(
+            ProcessingIndicator("ИИ-саммари…", null),
+            processingIndicator(true, null, "ИИ-саммари", "GigaAM-v4", 1f),
+        )
     }
 }

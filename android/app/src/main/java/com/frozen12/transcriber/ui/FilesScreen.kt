@@ -18,6 +18,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -89,8 +92,9 @@ fun FilesScreen(
                             SecondaryButton("Из диктофона телефона", ::importAudio, Modifier.fillMaxWidth(), canAdd, AppIcons.Library)
                         }
                     }
+                    // во время обработки статус и прогресс показывает нижняя панель
                     val redundantStatus = state.status in listOf("Готов к работе", "Обработка завершена", "Добавлено файлов: ${state.items.size}")
-                    if ((!redundantStatus && state.status.isNotBlank()) || state.downloadProgress != null) {
+                    if (!state.busy && ((!redundantStatus && state.status.isNotBlank()) || state.downloadProgress != null)) {
                         item {
                             Column {
                                 StatusLine(state.status)
@@ -419,8 +423,29 @@ private fun ProcessedCard(vm: AppViewModel, rec: ProcessedRecord) {
 private fun ProcessingBar(vm: AppViewModel, state: UiState) {
     Column(Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
         if (state.busy) {
-            state.items.firstOrNull { it.status == ItemStatus.PROCESSING }?.let {
-                InlineProgress(it.progress, Modifier.padding(bottom = 8.dp))
+            val active = state.items.firstOrNull { it.status == ItemStatus.PROCESSING }
+            val ind = processingIndicator(
+                busy = true,
+                downloadProgress = state.downloadProgress,
+                stage = state.processingStage,
+                modelTitle = state.model.title,
+                activeProgress = active?.progress,
+            )
+            if (ind != null) {
+                Text(
+                    ind.label,
+                    modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp)
+                        .semantics { liveRegion = LiveRegionMode.Polite },
+                    color = Palette.accent2,
+                    style = MaterialTheme.typography.bodySmall,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (ind.progress != null) {
+                    InlineProgress(ind.progress, Modifier.padding(bottom = 8.dp))
+                } else {
+                    IndeterminateProgress(Modifier.padding(bottom = 8.dp))
+                }
             }
             PrimaryButton(if (state.stopNowRequested) "Остановка…" else "Остановить обработку",
                 vm::stopProcessingNow, Modifier.fillMaxWidth(), !state.stopNowRequested, AppIcons.Stop,

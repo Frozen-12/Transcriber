@@ -133,6 +133,8 @@ data class UiState(
     /** Обработанные записи: хранятся до удаления, переживают перезапуск приложения. */
     val processed: List<ProcessedRecord> = emptyList(),
     val busy: Boolean = false,
+    /** Этап обработки для нижней панели: «Подготовка модели», «Декодирование аудио», «Распознавание»… */
+    val processingStage: String? = null,
     val stopRequested: Boolean = false,
     val stopNowRequested: Boolean = false,
     val downloading: Boolean = false,
@@ -1240,7 +1242,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         stopNow = false
         aiSignal = null
         _state.update {
-            it.copy(busy = true, stopRequested = false, stopNowRequested = false, status = "Подготовка…")
+            it.copy(
+                busy = true, stopRequested = false, stopNowRequested = false,
+                status = "Подготовка…", processingStage = "Подготовка модели",
+            )
         }
         processJob = viewModelScope.launch(Dispatchers.IO) {
             runQueue(pending.map { it.id })
@@ -1254,6 +1259,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private suspend fun runQueue(ids: List<Long>) {
         try {
             val modelAtStart = _state.value.model
+            _state.update { it.copy(status = "Подготовка модели…", processingStage = "Подготовка модели") }
             ensureEngine(modelAtStart)
             for (id in ids) {
                 checkStopped()
@@ -1266,7 +1272,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 updateItem(id) {
                     it.copy(status = ItemStatus.PROCESSING, progress = 0f, error = null, topic = null)
                 }
-                _state.update { it.copy(status = "Распознаю: ${item.name}") }
+                _state.update { it.copy(status = "Распознаю: ${item.name}", processingStage = "Декодирование аудио") }
                 val t0 = System.currentTimeMillis()
                 try {
                     val ctx = getApplication<Application>()
@@ -1275,6 +1281,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     if (pcm.size < 1600) throw RuntimeException("Слишком короткая запись")
                     val dur = pcm.size / 16000.0
                     updateItem(id) { it.copy(durationSec = dur) }
+                    _state.update { it.copy(processingStage = "Распознавание") }
                     val langNow = langArg(_state.value.language)
                     val progressCb: (Float) -> Unit = { p ->
                         checkStopped()
@@ -1290,6 +1297,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     checkStopped()
                     // Диаризация: подписи «Участник N» для фраз (sherpa-onnx, модели ~35 МБ)
                     if (diarOn && segments.any { it.text.isNotBlank() }) {
+                        _state.update { it.copy(processingStage = "Определение участников") }
                         try {
                             val df = File(store.diarizationDir, ModelFiles.DIARIZATION_SEG_NAME)
                             val ef = File(store.diarizationDir, ModelFiles.DIARIZATION_EMB_NAME)
@@ -1340,7 +1348,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     var topic: String? = null
                     val cfg = aiConfig(_state.value)
                     if (cfg.enabled && plain.isNotEmpty()) {
-                        _state.update { it.copy(status = "Саммари (${cfg.label}): ${item.name}") }
+                        _state.update {
+                            it.copy(status = "Саммари (${cfg.label}): ${item.name}", processingStage = "ИИ-саммари")
+                        }
                         val signal = CancelSignal()
                         aiSignal = signal
                         try {
@@ -1418,7 +1428,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             stopNow = false
             _state.update {
                 it.copy(
-                    busy = false, stopRequested = false, stopNowRequested = false, downloadProgress = null,
+                    busy = false, processingStage = null, stopRequested = false, stopNowRequested = false,
+                    downloadProgress = null,
                     status = if (stopped) "Обработка остановлена" else it.status,
                 )
             }

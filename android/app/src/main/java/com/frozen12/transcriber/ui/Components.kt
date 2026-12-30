@@ -525,6 +525,16 @@ fun InlineProgress(progress: Float, modifier: Modifier = Modifier, color: Color 
     )
 }
 
+/** Анимированный индикатор для этапов без измеримого прогресса (загрузка модели, декодирование). */
+@Composable
+fun IndeterminateProgress(modifier: Modifier = Modifier, color: Color = Palette.accent) {
+    androidx.compose.material3.LinearProgressIndicator(
+        modifier = modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(3.dp)),
+        color = color,
+        trackColor = Palette.panel2,
+    )
+}
+
 @Composable
 fun LinkButton(text: String, modifier: Modifier = Modifier, onClick: () -> Unit) {
     TextButton(onClick = onClick, modifier = modifier, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)) {
