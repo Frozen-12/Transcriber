@@ -1184,46 +1184,53 @@ def selftest():
     print(res)
 
 # ---------- тема оформления ----------
-# Дизайн-система: тёмная OLED-тема (slate-navy), единые токены цвета,
-# шкала шрифтов и отступов, карточки с hairline-границей, состояния фокуса.
+# Дизайн-система: тёмная «графитовая» тема, единая с Android-версией:
+# сиреневый акцент, мятный успех, коралловые ошибки, карточки с мягкой рамкой.
 
 FAM = "Segoe UI" if IS_WIN else ("Helvetica Neue" if IS_MAC else "Noto Sans")
 MONO = "Consolas" if IS_WIN else ("SF Mono" if IS_MAC else "DejaVu Sans Mono")
 
 C = {
     # поверхности
-    "bg": "#0F1524",          # холст окна
-    "panel": "#171F31",       # карточки
-    "panel2": "#212B40",      # поля ввода, вторичные кнопки
-    "panel3": "#2A3550",      # hover полей/кнопок
+    "bg": "#0D0E14",          # холст окна
+    "nav": "#14151E",         # нижняя панель действий
+    "panel": "#1B1C27",       # карточки
+    "panel2": "#262837",      # поля ввода, вторичные кнопки
+    "panel3": "#393354",      # hover / выбранные элементы
+    "soft": "#2C2940",        # мягкая акцентная кнопка
+    "softBorder": "#4B436E",
     # границы
-    "border": "#2B3852",      # hairline 1px (структурные разделители)
-    "borderStrong": "#3D4E72",
-    "field": "#5A6B8C",       # рамка полей ввода: ≥3:1 на панелях (WCAG non-text)
+    "border": "#333542",      # hairline 1px (структурные разделители)
+    "borderStrong": "#4A4D63",
+    "field": "#888BA2",       # рамка полей ввода: ≥3:1 на панелях (WCAG non-text)
     # текст
-    "fg": "#EDF2FA",
-    "muted": "#93A1BC",
+    "fg": "#F6F5FF",
+    "muted": "#AFB1C5",
     # акценты
-    "accent": "#4C8DFF",      # фокус, выделение, прогресс
-    "accent2": "#7FABFF",     # hover акцента
-    "accentSel": "#3D6FD9",   # фон выделенной строки (контраст с белым >= 4.5)
-    "green": "#2FBF62",       # главное действие «запустить»
-    "greenHover": "#4ECD7C",
-    "onGreen": "#07180B",     # тёмный текст на зелёной кнопке
-    "red": "#EA6860",         # ошибки (текст: ≥4.5:1 на panel)
-    "redFill": "#E5484D",     # сплошные акценты ошибок (если понадобятся)
-    "yellow": "#DFA233",      # предупреждения
+    "accent": "#B4A3FF",      # фокус, выделение, главная кнопка
+    "accent2": "#C6BBFF",     # hover акцента
+    "accentStrong": "#7051D6",
+    "onAccent": "#211643",    # тёмный текст на сиреневой кнопке
+    "accentSel": "#5D46B8",   # фон выделенной строки (белый текст ≥ 4.5:1)
+    "green": "#76E1C1",       # успех / готово
+    "greenHover": "#90EAD0",
+    "onGreen": "#0D2B23",
+    "red": "#FF9198",         # ошибки (текст: ≥4.5:1 на panel)
+    "redFill": "#C6314E",     # сплошная кнопка остановки (белый текст ≥ 4.5:1)
+    "yellow": "#FFCD86",      # предупреждения
 }
 
-# шкала отступов (8px) и типографика
-S = {"xs": 4, "s": 8, "m": 12, "l": 16, "xl": 24}
+# шкала отступов (4/8px) и типографика
+S = {"xs": 4, "s": 8, "m": 12, "l": 16, "xl": 24, "xxl": 32}
 F = {
-    "title": (FAM, 15, "bold"),
+    "brand": (FAM, 20, "bold"),
+    "title": (FAM, 14, "bold"),
+    "cardTitle": (FAM, 13, "bold"),
     "section": (FAM, 11, "bold"),
     "body": (FAM, 10),
     "small": (FAM, 9),
-    "kicker": (FAM, 9, "bold"),
-    "mono": (MONO, 10),
+    "kicker": (FAM, 8, "bold"),
+    "mono": (MONO, 9),
     "btnBold": (FAM, 10, "bold"),
 }
 
@@ -1249,23 +1256,29 @@ def apply_theme(root):
     st.configure("Card.TFrame", background=C["panel"], relief="solid", borderwidth=1,
                  lightcolor=C["border"], darkcolor=C["border"])
     st.configure("Inner.TFrame", background=C["panel"])
+    st.configure("Dock.TFrame", background=C["nav"], relief="solid", borderwidth=1,
+                 lightcolor=C["border"], darkcolor=C["border"])
 
     # --- надписи ---
     st.configure("TLabel", background=C["bg"], foreground=C["fg"], font=F["body"])
     st.configure("Card.TLabel", background=C["panel"], foreground=C["fg"], font=F["body"])
     st.configure("Muted.TLabel", background=C["bg"], foreground=C["muted"])
-    st.configure("CardMuted.TLabel", background=C["panel"], foreground=C["muted"])
+    st.configure("CardMuted.TLabel", background=C["panel"], foreground=C["muted"], font=F["small"])
     st.configure("Kicker.TLabel", background=C["bg"], foreground=C["muted"], font=F["kicker"])
     st.configure("CardKicker.TLabel", background=C["panel"], foreground=C["muted"], font=F["kicker"])
-    st.configure("Title.TLabel", background=C["bg"], foreground=C["fg"], font=F["title"])
-    st.configure("Sub.TLabel", background=C["bg"], foreground=C["muted"], font=F["small"])
+    st.configure("Title.TLabel", background=C["bg"], foreground=C["fg"], font=F["brand"])
+    st.configure("Sub.TLabel", background=C["bg"], foreground=C["muted"], font=F["body"])
     st.configure("Section.TLabel", background=C["panel"], foreground=C["fg"], font=F["section"])
-    st.configure("Pill.TLabel", background=C["panel2"], foreground=C["muted"],
-                 font=F["small"], padding=(10, 3))
-    st.configure("Status.TLabel", background=C["bg"], foreground=C["muted"], font=F["body"])
+    st.configure("CardTitle.TLabel", background=C["panel"], foreground=C["fg"], font=F["cardTitle"])
+    st.configure("CardSub.TLabel", background=C["panel"], foreground=C["muted"], font=F["small"])
+    st.configure("Pill.TLabel", background=C["panel2"], foreground=C["accent2"],
+                 font=F["small"], padding=(12, 4))
+    st.configure("Status.TLabel", background=C["nav"], foreground=C["muted"], font=F["body"])
+    st.configure("DockStatus.TLabel", background=C["nav"], foreground=C["fg"], font=F["body"])
+    st.configure("DockMuted.TLabel", background=C["nav"], foreground=C["muted"], font=F["small"])
     st.configure("Mono.TLabel", background=C["bg"], foreground=C["fg"], font=F["mono"])
 
-    # --- кнопки: вторичные (панель + граница) и основная (зелёная, тёмный текст) ---
+    # --- кнопки: вторичные (панель + граница) и основная (сиреневая, тёмный текст) ---
     st.configure("TButton", background=C["panel2"], foreground=C["fg"],
                  padding=(14, 7), borderwidth=1, relief="flat",
                  lightcolor=C["border"], darkcolor=C["border"],
@@ -1275,11 +1288,11 @@ def apply_theme(root):
            foreground=[("disabled", C["muted"])],
            bordercolor=[("active", C["borderStrong"]), ("focus", C["accent"])])
 
-    st.configure("Accent.TButton", background=C["green"], foreground=C["onGreen"],
-                 font=F["btnBold"], padding=(18, 8), borderwidth=1,
-                 lightcolor=C["green"], darkcolor=C["green"], focuscolor=C["fg"])
+    st.configure("Accent.TButton", background=C["accent"], foreground=C["onAccent"],
+                 font=F["btnBold"], padding=(18, 9), borderwidth=1,
+                 lightcolor=C["accent"], darkcolor=C["accent"], focuscolor=C["fg"])
     st.map("Accent.TButton",
-           background=[("active", C["greenHover"]), ("pressed", "#28A554"), ("disabled", C["panel"])],
+           background=[("active", C["accent2"]), ("pressed", "#9F8DFA"), ("disabled", C["panel2"])],
            foreground=[("disabled", C["muted"])])
 
     st.configure("Ghost.TButton", background=C["bg"], foreground=C["muted"],
@@ -1288,16 +1301,52 @@ def apply_theme(root):
            background=[("active", C["panel2"]), ("pressed", C["panel3"])],
            foreground=[("active", C["fg"])])
 
+    st.configure("GhostCard.TButton", background=C["panel"], foreground=C["muted"],
+                 borderwidth=0, lightcolor=C["panel"], darkcolor=C["panel"])
+    st.map("GhostCard.TButton",
+           background=[("active", C["panel2"]), ("pressed", C["panel3"])],
+           foreground=[("active", C["fg"])])
+    st.configure("ActiveGhostCard.TButton", background=C["panel"], foreground=C["green"],
+                 font=F["btnBold"], borderwidth=0, lightcolor=C["panel"], darkcolor=C["panel"])
+    st.map("ActiveGhostCard.TButton",
+           background=[("active", C["panel2"]), ("pressed", C["panel3"])],
+           foreground=[("active", C["green"])])
+
+    # мягкая акцентная кнопка для основного действия в карточке («Выбрать файлы…»)
+    st.configure("Soft.TButton", background=C["soft"], foreground=C["accent2"],
+                 font=F["btnBold"], borderwidth=1, padding=(16, 9),
+                 lightcolor=C["softBorder"], darkcolor=C["softBorder"], focuscolor=C["accent"])
+    st.map("Soft.TButton",
+           background=[("active", C["panel3"]), ("pressed", C["accentSel"]), ("disabled", C["panel2"])],
+           foreground=[("disabled", C["muted"])],
+           bordercolor=[("focus", C["accent"])])
+
+    # кнопка в шапке: компактная, с тонкой рамкой
+    st.configure("HeaderBtn.TButton", background=C["panel"], foreground=C["fg"],
+                 padding=(12, 6), borderwidth=1,
+                 lightcolor=C["border"], darkcolor=C["border"])
+    st.map("HeaderBtn.TButton",
+           background=[("active", C["panel2"]), ("pressed", C["panel3"])],
+           bordercolor=[("active", C["borderStrong"]), ("focus", C["accent"])])
+
+    # тихие кнопки на нижней панели действий (фон панели, без рамки)
+    st.configure("Dock.TButton", background=C["nav"], foreground=C["muted"],
+                 borderwidth=0, padding=(10, 7),
+                 lightcolor=C["nav"], darkcolor=C["nav"])
+    st.map("Dock.TButton",
+           background=[("active", C["panel2"]), ("pressed", C["panel3"])],
+           foreground=[("active", C["fg"])])
+
     # вторичная кнопка-«напарник» основной: тот же полужирный шрифт → одинаковая
     # ширина при одинаковом width (единицы ширины ttk зависят от шрифта)
-    st.configure("Peer.TButton", font=F["btnBold"], padding=(18, 8))
+    st.configure("Peer.TButton", font=F["btnBold"], padding=(18, 9))
 
     # кнопка немедленной остановки обработки (красная, белый текст ≥ 4.5:1)
-    st.configure("Danger.TButton", background="#C93B40", foreground="#FFFFFF",
-                 font=F["btnBold"], padding=(18, 8), borderwidth=1,
-                 lightcolor="#C93B40", darkcolor="#C93B40", focuscolor=C["fg"])
+    st.configure("Danger.TButton", background=C["redFill"], foreground="#FFFFFF",
+                 font=F["btnBold"], padding=(18, 9), borderwidth=1,
+                 lightcolor=C["redFill"], darkcolor=C["redFill"], focuscolor=C["fg"])
     st.map("Danger.TButton",
-           background=[("active", "#D8484D"), ("pressed", "#A93136"), ("disabled", C["panel"])],
+           background=[("active", "#D8485F"), ("pressed", "#A62842"), ("disabled", C["panel2"])],
            foreground=[("disabled", C["muted"])])
 
     # --- чекбоксы: индикатор подсвечивается при отметке ---
@@ -1310,7 +1359,7 @@ def apply_theme(root):
 
     # --- поля ввода: рамка не ниже 3:1, при фокусе — акцент ---
     st.configure("TEntry", fieldbackground=C["panel2"], foreground=C["fg"],
-                 insertcolor=C["fg"], bordercolor=C["field"], padding=(6, 6),
+                 insertcolor=C["fg"], bordercolor=C["field"], padding=(8, 6),
                  lightcolor=C["field"], darkcolor=C["field"])
     st.map("TEntry",
            bordercolor=[("focus", C["accent"]), ("disabled", C["panel"])],
@@ -1319,8 +1368,8 @@ def apply_theme(root):
            foreground=[("disabled", C["muted"])])
 
     st.configure("TCombobox", fieldbackground=C["panel2"], background=C["panel2"],
-                 foreground=C["fg"], arrowcolor=C["fg"], bordercolor=C["field"],
-                 padding=(6, 5), lightcolor=C["field"], darkcolor=C["field"],
+                 foreground=C["fg"], arrowcolor=C["accent2"], bordercolor=C["field"],
+                 padding=(8, 6), lightcolor=C["field"], darkcolor=C["field"],
                  arrowsize=14, cursor="hand2")
     st.map("TCombobox",
            bordercolor=[("focus", C["accent"])],
@@ -1342,21 +1391,21 @@ def apply_theme(root):
 
     # --- очередь (дерево) ---
     st.configure("Treeview", background=C["panel"], fieldbackground=C["panel"],
-                 foreground=C["fg"], rowheight=30, borderwidth=0,
+                 foreground=C["fg"], rowheight=36, borderwidth=0,
                  lightcolor=C["panel"], darkcolor=C["panel"], font=F["body"])
-    st.configure("Treeview.Heading", background=C["panel"], foreground=C["muted"],
-                 font=F["kicker"], relief="flat", borderwidth=0, padding=(6, 6),
-                 lightcolor=C["border"], darkcolor=C["border"])
+    st.configure("Treeview.Heading", background=C["panel2"], foreground=C["muted"],
+                 font=F["kicker"], relief="flat", borderwidth=0, padding=(10, 8),
+                 lightcolor=C["panel2"], darkcolor=C["panel2"])
     st.map("Treeview",
            background=[("selected", C["accentSel"])],
            foreground=[("selected", "#FFFFFF")])
-    st.map("Treeview.Heading", background=[("active", C["panel2"])])
+    st.map("Treeview.Heading", background=[("active", C["panel3"])])
 
     # --- прогресс ---
     st.configure("accent.Horizontal.TProgressbar", troughcolor=C["panel2"],
-                 background=C["accent"], bordercolor=C["panel2"],
+                 background=C["accent"], bordercolor=C["nav"],
                  lightcolor=C["accent"], darkcolor=C["accent"],
-                 borderwidth=0, thickness=8)
+                 borderwidth=0, thickness=6)
 
 # ---------- графический интерфейс ----------
 
@@ -1374,12 +1423,13 @@ def run_gui():
 
     root = tk.Tk()
     root.title("Транскрибатор — аудио/видео в текст")
-    root.minsize(1300, 680)
+    # нижняя панель действий и карточки не дают очереди схлопнуться ниже ~900 px
+    _min_h = min(900, max(680, root.winfo_screenheight() - 100))
+    root.minsize(1300, _min_h)
 
     def _restore_geom(key, default_w, default_h):
         sw, sh = root.winfo_screenwidth(), root.winfo_screenheight()
-        # нижняя панель с тремя рядами кнопок выше, чем раньше: не даём очереди схлопнуться
-        need_h = min(960, max(680, sh - 100))
+        need_h = min(960, max(_min_h, sh - 100))
         g = str(cfg.get(key) or "")
         try:
             w, h = g.lower().split("x", 1)
@@ -2076,40 +2126,78 @@ def run_gui():
         win.focus_set()
 
     # ----- шапка -----
-    head = ttk.Frame(root, padding=(S["xl"], S["l"], S["xl"], S["xs"]))
+    head = ttk.Frame(root, padding=(S["xxl"], S["l"], S["xxl"], S["m"]))
     head.pack(fill="x")
     brand = ttk.Frame(head)
     brand.pack(side="left")
-    ttk.Label(brand, text="Транскрибатор", style="Title.TLabel").pack(anchor="w")
-    ttk.Label(brand, text="аудио и видео → текст · распознавание локально",
-              style="Sub.TLabel").pack(anchor="w")
-    ttk.Button(head, text="Настройки", style="Ghost.TButton",
+    logo = tk.Canvas(brand, width=42, height=42, bg=C["bg"], highlightthickness=0, bd=0)
+    logo.pack(side="left", padx=(0, S["m"]))
+    logo.create_oval(2, 2, 40, 40, fill=C["accentStrong"], outline="")
+    for _x, _h in ((11, 8), (16, 16), (21, 22), (26, 14), (31, 8)):
+        logo.create_line(_x, 21 - _h / 2, _x, 21 + _h / 2, fill="#FFFFFF", width=3, capstyle="round")
+    brand_text = ttk.Frame(brand)
+    brand_text.pack(side="left")
+    ttk.Label(brand_text, text="Транскрибатор", style="Title.TLabel").pack(anchor="w")
+    ttk.Label(brand_text, text="Аудио и видео → текст · локально на устройстве",
+              style="Sub.TLabel").pack(anchor="w", pady=(1, 0))
+    head_actions = ttk.Frame(head)
+    head_actions.pack(side="right")
+    ttk.Button(head_actions, text="Настройки", style="HeaderBtn.TButton",
                command=lambda: open_settings()).pack(side="right")
     if IS_WIN:
-        ttk.Button(head, text="В трей", width=7, style="Ghost.TButton",
-                   command=lambda: root.withdraw()).pack(side="right", padx=S["s"])
-    lbl_engine = ttk.Label(head, text="", style="Pill.TLabel")  # появится, когда движок определён
+        ttk.Button(head_actions, text="В трей", style="Ghost.TButton",
+                   command=lambda: root.withdraw()).pack(side="right", padx=(0, S["xs"]))
+    lbl_engine = ttk.Label(head_actions, text="", style="Pill.TLabel")  # появится, когда движок определён
 
-    # ----- модель и формат вывода -----
-    card1 = ttk.Frame(root, style="Card.TFrame", padding=(S["l"], S["m"]))
-    card1.pack(fill="x", padx=S["xl"], pady=(S["s"], S["s"]))
-    ttk.Label(card1, text="МОДЕЛЬ", style="CardKicker.TLabel").grid(row=0, column=0, sticky="w")
-    ttk.Label(card1, text="УСТРОЙСТВО", style="CardKicker.TLabel").grid(row=0, column=1, sticky="w", padx=(S["m"], 0))
-    ttk.Label(card1, text="ЯЗЫК", style="CardKicker.TLabel").grid(row=0, column=2, sticky="w", padx=(S["m"], 0))
-    ttk.Label(card1, text="ФОРМАТ ВЫВОДА", style="CardKicker.TLabel").grid(row=0, column=4, sticky="w", padx=(S["xl"], 0))
-    cb_model = ttk.Combobox(card1, textvariable=v_model, values=MODEL_LIST, width=18, state="readonly")
-    cb_model.grid(row=1, column=0, sticky="w", pady=(S["xs"], 0))
-    cb_dev = ttk.Combobox(card1, textvariable=v_dev, values=list(DEV_MAP), width=12, state="readonly")
-    cb_dev.grid(row=1, column=1, sticky="w", padx=(S["m"], 0), pady=(S["xs"], 0))
-    cb_lang = ttk.Combobox(card1, textvariable=v_lang, values=list(LANG_MAP), width=11, state="readonly")
-    cb_lang.grid(row=1, column=2, sticky="w", padx=(S["m"], 0), pady=(S["xs"], 0))
-    ttk.Separator(card1, orient="vertical").grid(row=0, column=3, rowspan=7, sticky="ns", padx=(S["l"], S["xl"]))
-    ttk.Checkbutton(card1, text="субтитры .srt", variable=v_srt,
-                    style="Card.TCheckbutton", command=save_cfg).grid(row=1, column=4, sticky="w", pady=(S["xs"], 0))
-    ttk.Checkbutton(card1, text=".txt с таймкодами (структурированный)", variable=v_struct,
-                    style="Card.TCheckbutton", command=save_cfg).grid(row=2, column=4, sticky="w", pady=(S["xs"], 0))
-    ttk.Checkbutton(card1, text="разделять по участникам (диаризация)", variable=v_diar,
-                    style="Card.TCheckbutton", command=save_cfg).grid(row=3, column=4, sticky="w", pady=(S["xs"], 0))
+    # ----- распознавание и формат вывода: две отдельные карточки -----
+    top = ttk.Frame(root)
+    top.pack(fill="x", padx=S["xxl"], pady=(0, S["m"]))
+    top.columnconfigure(0, weight=5, uniform="top")
+    top.columnconfigure(1, weight=7, uniform="top")
+    card_recog = ttk.Frame(top, style="Card.TFrame", padding=(S["l"], S["m"]))
+    card_recog.grid(row=0, column=0, sticky="nsew", padx=(0, S["m"]))
+    card_fmt = ttk.Frame(top, style="Card.TFrame", padding=(S["l"], S["m"]))
+    card_fmt.grid(row=0, column=1, sticky="nsew")
+
+    ttk.Label(card_recog, text="Распознавание", style="CardTitle.TLabel").grid(
+        row=0, column=0, columnspan=3, sticky="w")
+    ttk.Label(card_recog, text="Модель, устройство и язык", style="CardSub.TLabel").grid(
+        row=1, column=0, columnspan=3, sticky="w", pady=(2, S["s"]))
+    card_recog.columnconfigure(0, weight=3)
+    card_recog.columnconfigure(1, weight=2)
+    card_recog.columnconfigure(2, weight=2)
+    ttk.Label(card_recog, text="МОДЕЛЬ", style="CardKicker.TLabel").grid(row=2, column=0, sticky="w")
+    ttk.Label(card_recog, text="УСТРОЙСТВО", style="CardKicker.TLabel").grid(
+        row=2, column=1, sticky="w", padx=(S["m"], 0))
+    ttk.Label(card_recog, text="ЯЗЫК", style="CardKicker.TLabel").grid(
+        row=2, column=2, sticky="w", padx=(S["m"], 0))
+    cb_model = ttk.Combobox(card_recog, textvariable=v_model, values=MODEL_LIST, width=18, state="readonly")
+    cb_model.grid(row=3, column=0, sticky="ew", pady=(S["xs"], 0), padx=(0, S["m"]))
+    cb_dev = ttk.Combobox(card_recog, textvariable=v_dev, values=list(DEV_MAP), width=12, state="readonly")
+    cb_dev.grid(row=3, column=1, sticky="ew", pady=(S["xs"], 0), padx=(0, S["m"]))
+    cb_lang = ttk.Combobox(card_recog, textvariable=v_lang, values=list(LANG_MAP), width=11, state="readonly")
+    cb_lang.grid(row=3, column=2, sticky="ew", pady=(S["xs"], 0))
+    ttk.Label(card_recog, text="ЛОКАЛЬНАЯ ОБРАБОТКА", style="CardKicker.TLabel").grid(
+        row=5, column=0, columnspan=3, sticky="w", pady=(S["m"], 0))
+    ttk.Label(card_recog, style="CardSub.TLabel", justify="left", wraplength=380,
+              text="Аудио и видео остаются на компьютере. Модель загрузится при первом запуске.").grid(
+        row=6, column=0, columnspan=3, sticky="w", pady=(S["xs"], 0))
+
+    ttk.Label(card_fmt, text="Формат вывода", style="CardTitle.TLabel").grid(
+        row=0, column=0, columnspan=2, sticky="w")
+    ttk.Label(card_fmt, text="Что сохранить рядом с расшифровкой", style="CardSub.TLabel").grid(
+        row=1, column=0, columnspan=2, sticky="w", pady=(2, S["s"]))
+    card_fmt.columnconfigure(0, weight=1)
+    card_fmt.columnconfigure(1, weight=1)
+    ttk.Checkbutton(card_fmt, text=".txt с таймкодами (структурированный)", variable=v_struct,
+                    style="Card.TCheckbutton", command=save_cfg).grid(
+        row=2, column=0, columnspan=2, sticky="w", pady=(0, S["xs"]))
+    ttk.Checkbutton(card_fmt, text="субтитры .srt", variable=v_srt,
+                    style="Card.TCheckbutton", command=save_cfg).grid(
+        row=3, column=0, sticky="w", pady=(0, S["xs"]))
+    ttk.Checkbutton(card_fmt, text="разделять по участникам (диаризация)", variable=v_diar,
+                    style="Card.TCheckbutton", command=save_cfg).grid(
+        row=3, column=1, sticky="w", pady=(0, S["xs"]), padx=(S["m"], 0))
 
     def on_main_ai_toggle():
         """Включение ИИ-саммари прямо в блоке «Формат вывода» главного окна."""
@@ -2119,9 +2207,9 @@ def run_gui():
         else:
             status("ИИ-саммари выключено")
 
-    ttk.Checkbutton(card1, text="саммари (конспект) нейросетью", variable=v_ai_on,
+    ttk.Checkbutton(card_fmt, text="саммари (конспект) нейросетью", variable=v_ai_on,
                     style="Card.TCheckbutton", command=on_main_ai_toggle).grid(
-        row=4, column=4, sticky="w", pady=(S["xs"], 0))
+        row=4, column=0, columnspan=2, sticky="w", pady=(0, S["xs"]))
 
     def on_main_tpl(*_):
         """Смена шаблона промпта прямо в главном окне (без захода в настройки)."""
@@ -2142,12 +2230,12 @@ def run_gui():
         status("Шаблон промпта: " + t[1] + " (текст промпта — в «Настройках»)")
         save_cfg()
 
-    ttk.Label(card1, text="ШАБЛОН ПРОМПТА (ИИ)", style="CardKicker.TLabel").grid(
-        row=5, column=4, sticky="w", pady=(S["m"], 0))
+    ttk.Label(card_fmt, text="ШАБЛОН ПРОМПТА (ИИ)", style="CardKicker.TLabel").grid(
+        row=5, column=0, columnspan=2, sticky="w", pady=(S["m"], 0))
     cb_tpl_main = ttk.Combobox(
-        card1, textvariable=v_prompt_tpl, state="readonly", width=30,
+        card_fmt, textvariable=v_prompt_tpl, state="readonly", width=30,
         values=[t[1] for t in AI_PROMPT_TEMPLATES] + [AI_PROMPT_CUSTOM_LABEL])
-    cb_tpl_main.grid(row=6, column=4, sticky="w", pady=(S["xs"], 0))
+    cb_tpl_main.grid(row=6, column=0, columnspan=2, sticky="ew", pady=(S["xs"], 0))
     cb_tpl_main.bind("<<ComboboxSelected>>", on_main_tpl)
     cb_tpl_main.bind("<MouseWheel>", lambda e: "break")  # колесо не должно случайно менять шаблон
 
@@ -2156,8 +2244,8 @@ def run_gui():
 
     # ----- добавление файлов -----
     card2 = ttk.Frame(root, style="Card.TFrame", padding=(S["l"], S["m"]))
-    card2.pack(fill="x", padx=S["xl"], pady=(0, S["s"]))
-    card2.columnconfigure(2, weight=1)
+    card2.pack(fill="x", padx=S["xxl"], pady=(0, S["m"]))
+    card2.columnconfigure(0, weight=1)
 
     def dialog_dir():
         """Стартовая папка диалогов: последняя выбранная, слежение, проект или «Видео»."""
@@ -2234,19 +2322,24 @@ def run_gui():
             add_files(sorted(Path(d).iterdir()))
 
     row_add = ttk.Frame(card2, style="Inner.TFrame")
-    row_add.grid(row=0, column=0, columnspan=3, sticky="ew")
-    b_files = ttk.Button(row_add, text="Выбрать файлы…", width=17, command=pick_files)
-    b_folder = ttk.Button(row_add, text="Обработать папку…", width=17, command=pick_folder_files)
+    row_add.grid(row=0, column=0, sticky="ew")
+    b_files = ttk.Button(row_add, text="Выбрать файлы…", style="Soft.TButton", command=pick_files)
+    b_folder = ttk.Button(row_add, text="Обработать папку…", command=pick_folder_files)
     b_files.pack(side="left")
     b_folder.pack(side="left", padx=(S["s"], 0))
-    ttk.Label(row_add, text="можно перетащить файлы прямо в окно",
-              style="CardMuted.TLabel").pack(side="right")
+    ttk.Label(row_add, text="или перетащите файлы в окно",
+              style="CardMuted.TLabel").pack(side="left", padx=(S["m"], 0))
+    folders_panel = ttk.Frame(card2, style="Inner.TFrame")
+    folders_open = {"v": False}
+    btn_folders = ttk.Button(row_add, text="Папки и слежение ▾", style="GhostCard.TButton",
+                             command=lambda: set_folders_visible(not folders_open["v"]))
+    btn_folders.pack(side="right")
 
-    # ----- слежение и папка проекта -----
-    ttk.Label(card2, text="СЛЕЖЕНИЕ ЗА ПАПКОЙ", style="CardKicker.TLabel").grid(row=1, column=0, sticky="w", pady=(S["m"], 0))
-    row_watch = ttk.Frame(card2, style="Inner.TFrame")
-    row_watch.grid(row=2, column=0, columnspan=3, sticky="ew", pady=(S["xs"], 0))
-
+    # ----- слежение и папка проекта (компактный раскрывающийся блок) -----
+    row_watch = ttk.Frame(folders_panel, style="Inner.TFrame")
+    row_watch.pack(fill="x", pady=(S["m"], 0))
+    ttk.Label(row_watch, text="СЛЕЖЕНИЕ ЗА ПАПКОЙ", style="CardKicker.TLabel").pack(
+        side="left", padx=(0, S["m"]))
     ent_watch = ttk.Entry(row_watch, textvariable=v_watch)
     ent_watch.pack(side="left", fill="x", expand=True)
 
@@ -2255,6 +2348,7 @@ def run_gui():
         if d:
             v_watch.set(d)
             save_cfg()
+            update_folders_label()
 
     def toggle_watch():
         if state["watching"]:
@@ -2262,6 +2356,7 @@ def run_gui():
             btn_watch.config(text="▶  Возобновить")
             status("Слежение остановлено")
             save_cfg()
+            update_folders_label()
             return
         d = Path(v_watch.get().strip())
         if not d.is_dir():
@@ -2273,6 +2368,7 @@ def run_gui():
         btn_watch.config(text="Остановить")
         status(f"Слежу за {d} — новые файлы попадут в очередь")
         save_cfg()
+        update_folders_label()
         threading.Thread(target=watch_loop, args=(d,), daemon=True).start()
 
     def file_ready(p: Path, prev_size) -> bool:
@@ -2331,9 +2427,10 @@ def run_gui():
     ttk.Checkbutton(row_watch, text="обрабатывать автоматически", variable=v_auto,
                     style="Card.TCheckbutton", command=save_cfg).pack(side="left", padx=S["m"])
 
-    ttk.Label(card2, text="ПАПКА ПРОЕКТА (КУДА ПЕРЕНЕСТИ РЕЗУЛЬТАТЫ)", style="CardKicker.TLabel").grid(row=3, column=0, sticky="w", pady=(S["m"], 0))
-    row_proj = ttk.Frame(card2, style="Inner.TFrame")
-    row_proj.grid(row=4, column=0, columnspan=3, sticky="ew", pady=(S["xs"], 0))
+    row_proj = ttk.Frame(folders_panel, style="Inner.TFrame")
+    row_proj.pack(fill="x", pady=(S["s"], 0))
+    ttk.Label(row_proj, text="ПАПКА ПРОЕКТА", style="CardKicker.TLabel").pack(
+        side="left", padx=(0, S["m"]))
     ent_proj = ttk.Entry(row_proj, textvariable=v_project)
     ent_proj.pack(side="left", fill="x", expand=True)
 
@@ -2342,21 +2439,46 @@ def run_gui():
         if d:
             v_project.set(d)
             save_cfg()
+            update_folders_label()
 
     def clear_project():
         v_project.set("")
         save_cfg()
+        update_folders_label()
 
     ttk.Button(row_proj, text="Обзор…", width=8, command=pick_project).pack(side="left", padx=(S["s"], S["s"]))
     ttk.Button(row_proj, text="✕  Не переносить", command=clear_project).pack(side="left")
     ttk.Label(row_proj, style="CardMuted.TLabel",
-              text="пусто — файлы останутся рядом с исходником"
+              text="пусто — рядом с исходником"
               ).pack(side="left", padx=S["m"])
 
-    # ----- нижняя панель (пакуем первой, чтобы не обрезалась) -----
-    bottom = ttk.Frame(root, padding=(S["xl"], S["s"], S["xl"], S["l"]))
+    def update_folders_label():
+        if folders_open["v"]:
+            btn_folders.config(text="Свернуть папки ▴", style="GhostCard.TButton")
+        elif state["watching"]:
+            btn_folders.config(text="● Слежение включено ▾", style="ActiveGhostCard.TButton")
+        elif v_watch.get().strip() or v_project.get().strip():
+            btn_folders.config(text="Папки настроены ▾", style="GhostCard.TButton")
+        else:
+            btn_folders.config(text="Папки и слежение ▾", style="GhostCard.TButton")
+
+    def set_folders_visible(show):
+        folders_open["v"] = bool(show)
+        if show:
+            folders_panel.grid(row=1, column=0, sticky="ew")
+            folders_panel.tkraise()
+        else:
+            folders_panel.grid_remove()
+        update_folders_label()
+
+    # Блок папок по умолчанию свёрнут, чтобы очередь была просторной;
+    # активное слежение видно по зелёной метке на кнопке.
+    set_folders_visible(False)
+
+    # ----- нижняя панель действий (пакуем первой, чтобы не обрезалась) -----
+    bottom = ttk.Frame(root, style="Dock.TFrame", padding=(S["xxl"], S["m"], S["xxl"], S["m"]))
     bottom.pack(side="bottom", fill="x")
-    btns = ttk.Frame(bottom)   # строки действий — в одной сетке из 6 равных колонок
+    btns = ttk.Frame(bottom, style="Dock.TFrame")   # сетка из 6 равных колонок
     btns.pack(fill="x")
     for _c in range(6):
         btns.columnconfigure(_c, weight=1, uniform="act", pad=0)
@@ -2668,60 +2790,92 @@ def run_gui():
 
     btn_start = ttk.Button(btns, text="▶  Начать обработку", style="Accent.TButton",
                            command=lambda: start_processing(auto=False))
-    btn_start.grid(row=0, column=0, columnspan=2, sticky="ew", padx=(S["xs"], S["xs"]), pady=(0, S["xs"]))
+    btn_start.grid(row=0, column=0, columnspan=2, sticky="ew", padx=(S["xs"], S["xs"]), pady=(0, S["s"]))
     btn_stop_now = ttk.Button(btns, text="■ Остановить обработку", style="Danger.TButton",
                               command=stop_now)
-    btn_stop_now.grid(row=0, column=2, columnspan=2, sticky="ew", padx=(S["xs"], S["xs"]), pady=(0, S["xs"]))
+    btn_stop_now.grid(row=0, column=2, columnspan=2, sticky="ew", padx=(S["xs"], S["xs"]), pady=(0, S["s"]))
     btn_retry = ttk.Button(btns, text="↻  Повторить обработку", style="Peer.TButton",
                            command=retry_selected)
-    btn_retry.grid(row=0, column=4, columnspan=2, sticky="ew", padx=(S["xs"], S["xs"]), pady=(0, S["xs"]))
-    btn_stop = ttk.Button(btns, text="■  Стоп после текущего", style="Peer.TButton",
+    btn_retry.grid(row=0, column=4, columnspan=2, sticky="ew", padx=(S["xs"], S["xs"]), pady=(0, S["s"]))
+    btn_stop = ttk.Button(btns, text="■  Стоп после текущего",
                           command=lambda: state.update(stop=True))
     btn_stop.grid(row=1, column=0, columnspan=2, sticky="ew", padx=(S["xs"], S["xs"]), pady=(0, S["xs"]))
     u_remove = ttk.Button(btns, text="✕  Убрать из очереди", command=remove_selected)
-    u_clean = ttk.Button(btns, text="Очистить готовые", command=clear_done)
     u_result = ttk.Button(btns, text="Открыть результат", command=open_result)
     u_ai = ttk.Button(btns, text="Открыть конспект", command=open_ai)
-    for _i, _b in enumerate((u_remove, u_clean, u_result, u_ai)):
-        _b.grid(row=1, column=2 + _i, sticky="ew", padx=(S["xs"], S["xs"]), pady=(0, S["xs"]))
     u_folder = ttk.Button(btns, text="Папка с результатом", command=open_folder)
-    u_play = ttk.Button(btns, text="▶  Проиграть", command=play_selected)
-    u_rename = ttk.Button(btns, text="Переименовать", command=rename_selected)
-    u_delete = ttk.Button(btns, text="Удалить файл", command=delete_selected)
-    u_send = ttk.Button(btns, text="Переслать в папку…", command=send_selected)
-    u_explorer = ttk.Button(btns, text="Показать в папке", command=explorer_selected)
-    for _i, _b in enumerate((u_folder, u_play, u_rename, u_delete, u_send, u_explorer)):
+    for _i, _b in enumerate((u_remove, u_result, u_ai, u_folder)):
+        _b.grid(row=1, column=2 + _i, sticky="ew", padx=(S["xs"], S["xs"]), pady=(0, S["xs"]))
+    u_play = ttk.Button(btns, text="▶  Проиграть", style="Dock.TButton", command=play_selected)
+    u_rename = ttk.Button(btns, text="Переименовать", style="Dock.TButton", command=rename_selected)
+    u_send = ttk.Button(btns, text="Переслать в папку…", style="Dock.TButton", command=send_selected)
+    u_explorer = ttk.Button(btns, text="Показать в папке", style="Dock.TButton", command=explorer_selected)
+    u_clean = ttk.Button(btns, text="Очистить готовые", style="Dock.TButton", command=clear_done)
+    u_delete = ttk.Button(btns, text="Удалить файл", style="Dock.TButton", command=delete_selected)
+    for _i, _b in enumerate((u_play, u_rename, u_send, u_explorer, u_clean, u_delete)):
         _b.grid(row=2, column=_i, sticky="ew", padx=(S["xs"], S["xs"]))
 
     bar = ttk.Progressbar(bottom, mode="determinate", style="accent.Horizontal.TProgressbar")
-    bar.pack(fill="x", pady=(S["l"], S["s"]))
-    statusrow = ttk.Frame(bottom)
-    statusrow.pack(fill="x")
-    lbl_status = ttk.Label(statusrow, text="Готов к работе", style="Status.TLabel")
+    bar.pack(fill="x", pady=(0, S["m"]), before=btns)
+    statusrow = ttk.Frame(bottom, style="Dock.TFrame")
+    statusrow.pack(fill="x", pady=(S["s"], 0))
+    lbl_status = ttk.Label(statusrow, text="Готов к работе", style="DockStatus.TLabel")
     lbl_status.pack(side="left")
-    lbl_total = ttk.Label(statusrow, text="", style="Muted.TLabel", font=F["mono"])
+    lbl_total = ttk.Label(statusrow, text="", style="DockMuted.TLabel", font=F["mono"])
     lbl_total.pack(side="right")
 
     # ----- очередь -----
-    qcard = ttk.Frame(root, style="Card.TFrame", padding=(S["s"], S["s"]))
-    qcard.pack(fill="both", expand=True, padx=S["xl"], pady=(0, S["s"]))
+    qcard = ttk.Frame(root, style="Card.TFrame", padding=(S["l"], S["m"], S["l"], S["l"]))
+    qcard.pack(fill="both", expand=True, padx=S["xxl"], pady=(0, S["m"]))
+    qhead = ttk.Frame(qcard, style="Inner.TFrame")
+    qhead.pack(fill="x", pady=(0, S["s"]))
+    ttk.Label(qhead, text="Очередь", style="CardTitle.TLabel").pack(side="left")
+    lbl_qcount = ttk.Label(qhead, text="", style="CardSub.TLabel")
+    lbl_qcount.pack(side="right")
+    tree_holder = ttk.Frame(qcard, style="Inner.TFrame")
+    tree_holder.pack(fill="both", expand=True)
     cols = ("file", "dur", "est", "status", "real")
-    tree = ttk.Treeview(qcard, columns=cols, show="headings", height=10)
+    tsb = ttk.Scrollbar(tree_holder, orient="vertical")
+    tsb.pack(side="right", fill="y")
+    tree = ttk.Treeview(tree_holder, columns=cols, show="headings", height=10, yscrollcommand=tsb.set)
+    tsb.config(command=tree.yview)
     tree.heading("file", text="ФАЙЛ")
     tree.heading("dur", text="ДЛИТЕЛЬНОСТЬ")
     tree.heading("est", text="ОЦЕНКА ВРЕМЕНИ")
     tree.heading("status", text="СТАТУС")
     tree.heading("real", text="ФАКТИЧЕСКИ")
-    tree.column("file", width=380, minwidth=200, anchor="w", stretch=True)
-    tree.column("dur", width=135, anchor="center", stretch=False)
-    tree.column("est", width=170, anchor="center", stretch=False)
-    tree.column("status", width=240, anchor="w", stretch=True)
-    tree.column("real", width=125, anchor="center", stretch=False)
+    tree.column("file", width=400, minwidth=200, anchor="w", stretch=True)
+    tree.column("dur", width=130, anchor="center", stretch=False)
+    tree.column("est", width=160, anchor="center", stretch=False)
+    tree.column("status", width=250, anchor="w", stretch=True)
+    tree.column("real", width=120, anchor="center", stretch=False)
     tree.tag_configure("done", foreground=C["green"])
     tree.tag_configure("busy", foreground=C["accent2"])
     tree.tag_configure("error", foreground=C["red"])
     tree.tag_configure("wait", foreground=C["muted"])
-    tree.pack(fill="both", expand=True)
+    tree.pack(side="left", fill="both", expand=True)
+    q_empty = ttk.Frame(tree_holder, style="Inner.TFrame")
+    q_empty_title = ttk.Label(q_empty, text="Очередь пока пуста", style="CardTitle.TLabel")
+    q_empty_title.pack()
+    q_empty_sub = ttk.Label(q_empty, text="Добавьте аудио или видео кнопкой выше — файлы можно перетащить прямо в окно.",
+                            style="CardSub.TLabel")
+    q_empty_sub.pack(pady=(4, 0))
+
+    def update_queue_empty():
+        if tree.get_children():
+            q_empty.place_forget()
+            return
+        h = tree_holder.winfo_height()
+        if h > 1 and h < 185:
+            if q_empty_sub.winfo_manager():
+                q_empty_sub.pack_forget()
+            q_empty.place(relx=0.5, rely=0.66, anchor="center")
+        else:
+            if not q_empty_sub.winfo_manager():
+                q_empty_sub.pack(pady=(4, 0))
+            q_empty.place(relx=0.5, rely=0.56, anchor="center")
+
+    tree_holder.bind("<Configure>", lambda e: update_queue_empty())
 
     def on_double(event):
         sel = tree.selection()
@@ -2767,7 +2921,10 @@ def run_gui():
     def update_total():
         total = 0.0
         have = False
-        for iid in tree.get_children():
+        children = tree.get_children()
+        lbl_qcount.config(text=f"Файлов: {len(children)}")
+        update_queue_empty()
+        for iid in children:
             vals = tree.item(iid, "values")
             if vals[3] == "ожидает":
                 dur = probe_duration(Path(iid))

@@ -37,16 +37,16 @@ import androidx.compose.ui.unit.sp
  */
 @Composable
 fun TranscriberApp(vm: AppViewModel, state: UiState, onPickFiles: () -> Unit) {
-    val rid = state.resultItemId
-    val resultItem = if (rid != null) state.items.firstOrNull { it.id == rid } else null
+    val resultItem = state.resultDocument()
+    val resultId = state.resultItemId ?: state.resultProcessedId
     val screens = rememberSaveableStateHolder()
     when {
         resultItem != null -> ResultScreen(vm, state, resultItem)
         state.importOpen -> ImportScreen(vm, state)
         else -> screens.SaveableStateProvider("main") { MainTabs(vm, state, onPickFiles) }
     }
-    if (rid != null && resultItem == null) {
-        LaunchedEffect(rid) { vm.closeResult() }
+    if (resultId != null && resultItem == null) {
+        LaunchedEffect(resultId) { vm.closeResult() }
     }
 }
 

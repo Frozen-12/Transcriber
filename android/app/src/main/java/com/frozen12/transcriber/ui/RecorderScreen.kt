@@ -16,6 +16,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.TextAutoSize
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
@@ -33,10 +34,12 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import com.frozen12.transcriber.engine.Formats
+import com.frozen12.transcriber.engine.ProcessedRecord
 import com.frozen12.transcriber.engine.TranscriberModel
 import com.frozen12.transcriber.export.ResultExporter
 import com.frozen12.transcriber.recorder.LocalRecording
@@ -74,6 +77,7 @@ fun RecorderScreen(vm: AppViewModel, state: UiState, modifier: Modifier = Modifi
         return
     }
     val linked = remember(state.items) { state.items.associateBy { it.uri } }
+    val archived = remember(state.processed) { state.processed.associateBy { it.sourceKey } }
     LazyColumn(modifier, contentPadding = PaddingValues(horizontal = 20.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)) {
         item {
@@ -124,7 +128,8 @@ fun RecorderScreen(vm: AppViewModel, state: UiState, modifier: Modifier = Modifi
             }
         }
         items(state.recordings, key = { it.file.absolutePath }) { recording ->
-            RecordingCard(vm, state, recording, linked[Uri.fromFile(recording.file)],
+            val fileUri = Uri.fromFile(recording.file).toString()
+            RecordingCard(vm, state, recording, linked[Uri.fromFile(recording.file)], archived[fileUri],
                 onRename = { rename = recording }, onDelete = { delete = recording })
         }
     }
@@ -145,7 +150,7 @@ fun RecorderScreen(vm: AppViewModel, state: UiState, modifier: Modifier = Modifi
         )
     }
     delete?.let { target ->
-        ConfirmRemoval("Удалить запись?", "Файл «${target.name}», его копия в «Загрузки/Transcriber» и связанные элементы очереди будут удалены. Это действие нельзя отменить.",
+        ConfirmRemoval("Удалить запись?", "Файл «${target.name}», его копия в «Загрузки/Transcriber», связанные элементы очереди и результаты обработки будут удалены. Это действие нельзя отменить.",
             onDismiss = { delete = null }, onConfirm = { vm.deleteRecording(target); delete = null })
     }
 }
@@ -260,7 +265,7 @@ private val shortDate = DateTimeFormatter.ofPattern("d MMM yyyy", Locale.forLang
 private val time = DateTimeFormatter.ofPattern("HH:mm:ss")
 
 @Composable
-private fun RecordingCard(vm: AppViewModel, state: UiState, rec: LocalRecording, linked: QueueItem?,
+private fun RecordingCard(vm: AppViewModel, state: UiState, rec: LocalRecording, linked: QueueItem?, archived: ProcessedRecord?,
     onRename: () -> Unit, onDelete: () -> Unit) {
     val ctx = LocalContext.current
     val player = state.player
@@ -268,8 +273,10 @@ private fun RecordingCard(vm: AppViewModel, state: UiState, rec: LocalRecording,
     val playing = current && player.playing
     val created = remember(rec.name) { runCatching { LocalDateTime.parse(rec.name, stamp) }.getOrNull() }
     val date = created ?: Instant.ofEpochMilli(rec.modifiedMs).atZone(ZoneId.systemDefault()).toLocalDateTime()
-    val title = linked?.topic?.takeIf { it.isNotBlank() } ?: created?.let { "Запись в ${it.format(time)}" } ?: rec.name.removeSuffix(".wav")
-    val done = linked?.status == ItemStatus.DONE
+    val title = archived?.topic?.takeIf { it.isNotBlank() }
+        ?: created?.let { "Запись в ${it.format(time)}" }
+        ?: rec.name.removeSuffix(".wav")
+    val active = linked != null && linked.status != ItemStatus.DONE
     SectionCard(inset = 12.dp) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             FilledIconButton(onClick = { vm.togglePlayRecording(rec) }, modifier = Modifier.size(48.dp),
@@ -280,24 +287,44 @@ private fun RecordingCard(vm: AppViewModel, state: UiState, rec: LocalRecording,
                     if (playing) "Пауза: $title" else "Слушать: $title", Modifier.size(26.dp))
             }
             Column(Modifier.weight(1f).padding(start = 12.dp)
-                .then(if (done) Modifier.clickable(role = Role.Button, onClickLabel = "Открыть текст") {
-                    vm.openResult(linked.id)
+                .then(if (archived != null) Modifier.clickable(role = Role.Button, onClickLabel = "Открыть текст") {
+                    vm.openProcessedResult(archived.id)
                 } else Modifier)) {
                 Text(title, color = Palette.fg, style = MaterialTheme.typography.titleSmall)
                 Text("${Formats.fmtDur(rec.durationSec)}  ·  ${date.format(shortDate)}  ·  %.1f МБ".format(rec.sizeBytes / 1e6),
                     color = Palette.muted, style = MaterialTheme.typography.bodySmall)
-                if (linked != null && !done) Text(queueStatusText(linked),
+                if (linked != null && active) Text(queueStatusText(linked),
                     color = queueStatusColor(linked), style = MaterialTheme.typography.bodySmall)
             }
             MoreActions("Действия с записью ${rec.name}", buildList {
-                if (linked == null) add(MenuAction("Добавить в очередь", AppIcons.Plus) { vm.addFiles(listOf(Uri.fromFile(rec.file))) })
-                else if (linked.status != ItemStatus.PENDING && linked.status != ItemStatus.PROCESSING) {
+                if (linked == null) {
+                    if (archived != null) add(MenuAction("Распознать заново", AppIcons.Refresh) { vm.reprocessProcessed(archived.id) })
+                    else add(MenuAction("Добавить в очередь", AppIcons.Plus) { vm.addFiles(listOf(Uri.fromFile(rec.file))) })
+                } else if (!active) {
                     add(MenuAction("Распознать заново", AppIcons.Refresh) { vm.reprocessItem(linked.id) })
                 }
                 add(MenuAction("Поделиться аудио", AppIcons.Share) { ResultExporter.shareFile(ctx, rec.name, "audio/wav", rec.file) })
                 add(MenuAction("Переименовать", AppIcons.Edit, run = onRename))
                 add(MenuAction("Удалить", AppIcons.Trash, true, onDelete))
             })
+        }
+        if (archived != null) {
+            Spacer(Modifier.height(10.dp))
+            Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(Palette.panel2)
+                .padding(horizontal = 12.dp, vertical = 10.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(AppIcons.Sparkles, null, tint = Palette.yellow, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text(archived.topic?.takeIf { it.isNotBlank() } ?: "Встреча обработана",
+                        color = Palette.fg, style = MaterialTheme.typography.titleSmall)
+                }
+                val brief = remember(archived.id, archived.aiText, archived.resultText) { archived.meetingSummary() }
+                if (brief.isNotBlank()) {
+                    Spacer(Modifier.height(4.dp))
+                    Text(brief, color = Palette.muted, style = MaterialTheme.typography.bodySmall,
+                        maxLines = 3, overflow = TextOverflow.Ellipsis)
+                }
+            }
         }
         if (current) {
             val duration = player.durationMs.takeIf { it > 0 } ?: (rec.durationSec * 1000).toInt()
@@ -306,10 +333,10 @@ private fun RecordingCard(vm: AppViewModel, state: UiState, rec: LocalRecording,
             Text("${Formats.fmtDur(player.positionMs / 1000.0)} / ${Formats.fmtDur(duration / 1000.0)}",
                 color = Palette.muted, style = MaterialTheme.typography.bodySmall)
         }
-        if (done) {
+        if (archived != null) {
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                LinkButton("Открыть текст") { vm.openResult(linked.id) }
-                if (!linked.aiText.isNullOrBlank()) LinkButton("Саммари") { vm.openResult(linked.id, showAi = true) }
+                LinkButton("Открыть текст") { vm.openProcessedResult(archived.id) }
+                if (archived.hasAi()) LinkButton("Саммари") { vm.openProcessedResult(archived.id, showAi = true) }
             }
         }
     }

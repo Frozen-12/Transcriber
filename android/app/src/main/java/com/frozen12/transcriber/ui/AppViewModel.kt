@@ -20,6 +20,8 @@ import com.frozen12.transcriber.engine.Formats
 import com.frozen12.transcriber.engine.GigaAmEngine
 import com.frozen12.transcriber.engine.ModelFiles
 import com.frozen12.transcriber.engine.ModelStore
+import com.frozen12.transcriber.engine.ProcessedRecord
+import com.frozen12.transcriber.engine.ProcessedStore
 import com.frozen12.transcriber.engine.PromptTemplates
 import com.frozen12.transcriber.engine.Segment
 import com.frozen12.transcriber.engine.SpeakerLabeler
@@ -40,7 +42,9 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.util.UUID
 import java.util.concurrent.atomic.AtomicLong
+import kotlin.math.abs
 import kotlin.math.max
 
 enum class ItemStatus { PENDING, PROCESSING, DONE, ERROR, SKIPPED }
@@ -51,6 +55,9 @@ enum class MainTab(val title: String) {
     FILES("Файлы"),
     SETTINGS("Настройки"),
 }
+
+/** Подразделы экрана «Файлы»: активная очередь и постоянный архив результатов. */
+enum class FilesSection { QUEUE, PROCESSED }
 
 data class QueueItem(
     val id: Long,
@@ -88,6 +95,33 @@ fun QueueItem.resultBase(): String {
     return if (topic.isNullOrBlank()) stem else "$stem — $topic"
 }
 
+/** Представление архивной записи в виде элемента для экрана результата. */
+fun ProcessedRecord.toQueueItem(): QueueItem = QueueItem(
+    id = -(abs(id.hashCode().toLong()) + 1L),
+    uri = Uri.parse(sourceKey),
+    name = name,
+    durationSec = durationSec,
+    status = ItemStatus.DONE,
+    realSec = realSec,
+    txtFile = txtFile,
+    srtFile = srtFile,
+    resultText = resultText,
+    srtText = srtText,
+    aiFile = aiFile,
+    aiText = aiText,
+    aiError = aiError,
+    isRecording = isRecording,
+    topic = topic,
+)
+
+/** Открытый результат: из очереди или из постоянного архива обработанных записей. */
+fun UiState.resultDocument(): QueueItem? {
+    val rid = resultItemId
+    if (rid != null) items.firstOrNull { it.id == rid }?.let { return it }
+    val pid = resultProcessedId ?: return null
+    return processed.firstOrNull { it.id == pid }?.toQueueItem()
+}
+
 data class UiState(
     val model: TranscriberModel = TranscriberModel.GIGAAM,
     val language: String = "ru", // ru / en / auto
@@ -96,6 +130,8 @@ data class UiState(
     val diarization: Boolean = false,
     val whisperPrompt: String = DEFAULT_WHISPER_PROMPT,
     val items: List<QueueItem> = emptyList(),
+    /** Обработанные записи: хранятся до удаления, переживают перезапуск приложения. */
+    val processed: List<ProcessedRecord> = emptyList(),
     val busy: Boolean = false,
     val stopRequested: Boolean = false,
     val stopNowRequested: Boolean = false,
@@ -106,8 +142,10 @@ data class UiState(
     val modelReady: Map<TranscriberModel, Boolean> = emptyMap(),
     val modelSize: Map<TranscriberModel, Long> = emptyMap(),
     val resultItemId: Long? = null,
+    val resultProcessedId: String? = null,
     val resultShowAi: Boolean = false,
     val tab: MainTab = MainTab.RECORDER,
+    val filesSection: FilesSection = FilesSection.QUEUE,
     // запись с микрофона
     val recorder: RecorderController.State = RecorderController.State(),
     val liveTranscriptEnabled: Boolean = true,
@@ -145,6 +183,7 @@ data class UiState(
 
 class AppViewModel(app: Application) : AndroidViewModel(app) {
     private val prefs = app.getSharedPreferences("transcriber", Context.MODE_PRIVATE)
+    private val processedFile = File(app.filesDir, "processed_records.json")
     private val store = ModelStore(File(app.filesDir, "models"))
     private val _state = MutableStateFlow(UiState())
     val state: StateFlow<UiState> = _state
@@ -194,6 +233,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 aiKimiModels = loadList("ai_kimi_models", AiSummary.KIMI_MODELS),
                 aiServerModels = loadList("ai_server_models", emptyList()),
                 recorder = RecorderController.state.value,
+                processed = ProcessedStore.load(processedFile),
             )
         }
         refreshModels()
@@ -274,12 +314,115 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         _state.update { it.copy(tab = tab) }
     }
 
+    fun setFilesSection(section: FilesSection) {
+        _state.update { it.copy(filesSection = section) }
+    }
+
     fun openResult(id: Long, showAi: Boolean = false) {
-        _state.update { it.copy(resultItemId = id, resultShowAi = showAi) }
+        _state.update { it.copy(resultItemId = id, resultProcessedId = null, resultShowAi = showAi) }
+    }
+
+    /** Открыть результат из постоянного архива «Обработанные записи». */
+    fun openProcessedResult(id: String, showAi: Boolean = false) {
+        _state.update { it.copy(resultItemId = null, resultProcessedId = id, resultShowAi = showAi) }
     }
 
     fun closeResult() {
-        _state.update { it.copy(resultItemId = null, resultShowAi = false) }
+        _state.update { it.copy(resultItemId = null, resultProcessedId = null, resultShowAi = false) }
+    }
+
+    // ---------- обработанные записи (постоянный архив) ----------
+
+    @Synchronized
+    private fun saveProcessed(list: List<ProcessedRecord>) {
+        runCatching { ProcessedStore.save(processedFile, list) }
+            .onFailure { android.util.Log.w("Transcriber", "save processed: ${it.message}") }
+    }
+
+    /** Перенести готовый элемент очереди в архив (повторная обработка заменяет прежнюю запись). */
+    private fun finishIntoProcessed(queueId: Long, rec: ProcessedRecord): ProcessedRecord {
+        val st = _state.value
+        val old = st.processed.firstOrNull { it.sourceKey == rec.sourceKey }
+        val finalRec = if (old != null) rec.copy(id = old.id) else rec
+        val list = (st.processed.filterNot { it.sourceKey == rec.sourceKey } + finalRec)
+            .sortedByDescending { it.processedAt }
+        saveProcessed(list)
+        _state.update { cur ->
+            cur.copy(
+                processed = list,
+                items = cur.items.filterNot { it.id == queueId },
+                resultItemId = if (cur.resultItemId == queueId) null else cur.resultItemId,
+            )
+        }
+        return finalRec
+    }
+
+    private fun deleteDownloadsOf(ctx: Context, rec: ProcessedRecord) {
+        listOfNotNull(rec.txtFile, rec.aiFile, rec.srtFile)
+            .map { it.substringAfterLast('/') }
+            .filter { it.isNotBlank() }
+            .distinct()
+            .forEach { ResultExporter.deleteDownload(ctx, it) }
+    }
+
+    /** Удалить запись из архива и её результаты из «Загрузки/Transcriber»; исходник не трогаем. */
+    fun deleteProcessed(id: String) {
+        val rec = _state.value.processed.firstOrNull { it.id == id } ?: return
+        viewModelScope.launch(Dispatchers.IO) {
+            val ctx = getApplication<Application>()
+            deleteDownloadsOf(ctx, rec)
+            val list = _state.value.processed.filterNot { it.id == id }
+            saveProcessed(list)
+            _state.update { cur ->
+                cur.copy(
+                    processed = list,
+                    resultProcessedId = if (cur.resultProcessedId == id) null else cur.resultProcessedId,
+                    status = "Удалено из обработанных: ${rec.displayTitle()}",
+                )
+            }
+        }
+    }
+
+    /** Повторить обработку записи из архива (добавляет исходник в очередь и запускает его). */
+    fun reprocessProcessed(id: String) {
+        val st = _state.value
+        if (st.busy || st.downloading) {
+            _state.update { it.copy(status = "Дождитесь окончания обработки или остановите её") }
+            return
+        }
+        val rec = st.processed.firstOrNull { it.id == id } ?: return
+        val uri = Uri.parse(rec.sourceKey)
+        if (uri.scheme == "file") {
+            val path = rec.sourcePath ?: uri.path
+            if (path == null || !File(path).isFile) {
+                _state.update { it.copy(status = "Исходная запись не найдена — возможно, она удалена") }
+                return
+            }
+        }
+        val existing = st.items.firstOrNull { it.uri == uri }
+        if (existing != null && (existing.status == ItemStatus.PENDING || existing.status == ItemStatus.PROCESSING)) {
+            _state.update { it.copy(status = "Файл уже в очереди") }
+            return
+        }
+        if (existing != null) {
+            updateItem(existing.id) {
+                it.copy(
+                    status = ItemStatus.PENDING, progress = 0f, error = null,
+                    estSec = estimate(st.model, it.durationSec), realSec = null,
+                    txtFile = null, srtFile = null, resultText = null, srtText = null,
+                    aiFile = null, aiText = null, aiError = null, topic = null,
+                )
+            }
+        } else {
+            val item = QueueItem(
+                id = nextId.getAndIncrement(), uri = uri, name = rec.name,
+                durationSec = rec.durationSec, estSec = estimate(st.model, rec.durationSec),
+                isRecording = rec.isRecording,
+            )
+            _state.update { it.copy(items = it.items + item) }
+        }
+        _state.update { it.copy(tab = MainTab.FILES, filesSection = FilesSection.QUEUE, status = "Повторная обработка: ${rec.name}") }
+        startProcessing()
     }
 
     fun setLiveTranscriptEnabled(v: Boolean) {
@@ -682,6 +825,19 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             ResultExporter.renameDownload(ctx, oldFile.name, newName, target)
             val oldUri = Uri.fromFile(oldFile)
             val newUri = Uri.fromFile(target)
+            val archived = _state.value.processed
+            val renamedArchive = archived.map { rec ->
+                if (rec.sourceKey == oldUri.toString() || rec.sourcePath == oldFile.absolutePath) {
+                    rec.copy(
+                        sourceKey = newUri.toString(), sourcePath = target.absolutePath,
+                        name = newName, isRecording = true,
+                    )
+                } else rec
+            }
+            if (renamedArchive != archived) {
+                saveProcessed(renamedArchive)
+                _state.update { it.copy(processed = renamedArchive) }
+            }
             _state.update { st ->
                 st.copy(
                     items = st.items.map { item ->
@@ -706,9 +862,18 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             runCatching { file.delete() }
             ResultExporter.deleteDownload(ctx, rec.name)
             val uri = Uri.fromFile(file)
+            val linked = _state.value.processed.filter {
+                it.sourceKey == uri.toString() || it.sourcePath == file.absolutePath
+            }
+            val removedIds = linked.map { it.id }.toSet()
+            linked.forEach { deleteDownloadsOf(ctx, it) }
+            val remaining = _state.value.processed.filterNot { it.id in removedIds }
+            if (removedIds.isNotEmpty()) saveProcessed(remaining)
             _state.update { st ->
                 st.copy(
                     items = st.items.filterNot { it.uri == uri },
+                    processed = remaining,
+                    resultProcessedId = st.resultProcessedId?.takeIf { it !in removedIds },
                     status = "Запись удалена: ${rec.name}",
                 )
             }
@@ -778,10 +943,13 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 if (_state.value.items.any { it.uri == uri }) continue
                 val dur = probeDuration(ctx, uri)
                 val m = _state.value.model
+                val recDir = LocalRecordings.dir(ctx.filesDir).absolutePath
+                val localRecording = uri.scheme == "file" && uri.path?.startsWith(recDir) == true
                 added.add(
                     QueueItem(
                         id = nextId.getAndIncrement(), uri = uri, name = display,
                         durationSec = dur, estSec = estimate(m, dur),
+                        isRecording = localRecording,
                     )
                 )
             }
@@ -792,6 +960,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                         it.copy(
                             items = it.items + added,
                             tab = MainTab.FILES,
+                            filesSection = FilesSection.QUEUE,
                             status = "Добавлено файлов: ${added.size}$extra",
                         )
                     }
@@ -1035,7 +1204,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 aiFile = null, aiText = null, aiError = null, topic = null,
             )
         }
-        _state.update { it.copy(status = "Повторная обработка: ${item.name}") }
+        _state.update { it.copy(tab = MainTab.FILES, filesSection = FilesSection.QUEUE, status = "Повторная обработка: ${item.name}") }
         startProcessing()
     }
 
@@ -1201,18 +1370,31 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                         val aiSave = (if (!topic.isNullOrBlank()) "Тема: $topic\n\n" else "") + aiBody + "\n"
                         aiFile = ResultExporter.saveToDownloads(ctx, "$fileBase.ai.txt", "text/plain", aiSave)
                     }
-                    updateItem(id) {
-                        it.copy(
-                            status = ItemStatus.DONE, progress = 1f, realSec = realSec,
-                            txtFile = txtPath, srtFile = srtPath, resultText = txt, srtText = srtText,
-                            aiText = aiText, aiFile = aiFile, aiError = aiErr, topic = topic,
-                        )
-                    }
+                    val done = finishIntoProcessed(
+                        id,
+                        ProcessedRecord(
+                            id = UUID.randomUUID().toString(),
+                            sourceKey = item.uri.toString(),
+                            sourcePath = item.uri.path?.takeIf { item.uri.scheme == "file" },
+                            name = item.name,
+                            topic = topic,
+                            durationSec = dur,
+                            realSec = realSec,
+                            processedAt = System.currentTimeMillis(),
+                            resultText = txt,
+                            aiText = aiText,
+                            aiError = aiErr,
+                            txtFile = txtPath,
+                            aiFile = aiFile,
+                            srtFile = srtPath,
+                            srtText = srtText,
+                            isRecording = item.isRecording,
+                        ),
+                    )
                     // Калибруем скорость только по записям с распознанной речью: тишина обрабатывается
                     // мгновенно и сильно завышала бы оценку времени.
                     if (plain.isNotBlank()) calibrate(modelAtStart, dur, realSec)
-                    val doneName = _state.value.items.firstOrNull { it.id == id }?.displayName() ?: item.name
-                    _state.update { it.copy(status = "Готово: $doneName") }
+                    _state.update { it.copy(status = "Готово: ${done.displayTitle()}") }
                 } catch (e: CancellationException) {
                     updateItem(id) {
                         it.copy(status = ItemStatus.PENDING, progress = 0f, error = null, topic = null)

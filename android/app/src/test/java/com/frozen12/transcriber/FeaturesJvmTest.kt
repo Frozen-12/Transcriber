@@ -4,7 +4,10 @@ import com.frozen12.transcriber.audio.WavParser
 import com.frozen12.transcriber.engine.AiConfig
 import com.frozen12.transcriber.engine.AiSummary
 import com.frozen12.transcriber.engine.Formats
+import com.frozen12.transcriber.engine.ProcessedRecord
+import com.frozen12.transcriber.engine.ProcessedStore
 import com.frozen12.transcriber.engine.PromptTemplates
+import com.frozen12.transcriber.engine.excerptFrom
 import com.frozen12.transcriber.engine.Segment
 import com.frozen12.transcriber.engine.SpeakerLabeler
 import com.frozen12.transcriber.engine.SpeakerSpan
@@ -400,6 +403,42 @@ class FeaturesJvmTest {
             assertEquals(1.0, list[0].durationSec, 0.02)
             assertEquals("Отчёт за март 2026", LocalRecordings.sanitizeStem("  Отчёт: за <март>? / 2026.wav "))
             assertEquals("", LocalRecordings.sanitizeStem("  ...  "))
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun processedStoreRoundTripAndMeetingSummary() {
+        val dir = File.createTempFile("processed_", "").let { f -> f.delete(); f.mkdirs(); f }
+        try {
+            val file = File(dir, "processed_records.json")
+            assertTrue(ProcessedStore.load(file).isEmpty())
+            val a = ProcessedRecord(
+                id = "id-1", sourceKey = "file:///rec/Запись 1.wav", sourcePath = "/rec/Запись 1.wav",
+                name = "Запись 1.wav", topic = "Согласование бюджета", durationSec = 61.5, realSec = 4.2,
+                processedAt = 1000L, resultText = "Участник 1: привет", aiText = "Тема: Согласование бюджета\n\nИтог: обсудили бюджет.",
+                aiFile = "Download/Transcriber/Запись 1 — Согласование бюджета.ai.txt",
+                txtFile = "Download/Transcriber/Запись 1 — Согласование бюджета.txt", isRecording = true,
+            )
+            val b = ProcessedRecord(
+                id = "id-2", sourceKey = "content://docs/meeting.mp3", name = "meeting.mp3",
+                processedAt = 2000L, resultText = "Короткая расшифровка", srtText = "1\n00:00:00,000 --> 00:00:01,000\nПривет\n",
+            )
+            ProcessedStore.save(file, listOf(a, b))
+            val loaded = ProcessedStore.load(file)
+            assertEquals(listOf(b, a), loaded)
+            assertEquals("Согласование бюджета", loaded[1].displayTitle())
+            assertEquals("Запись 1 — Согласование бюджета", loaded[1].resultBaseName())
+            assertTrue(loaded[1].hasAi())
+            assertEquals("Итог: обсудили бюджет.", loaded[1].meetingSummary())
+            assertEquals("meeting", loaded[0].displayTitle())
+            assertEquals("Короткая расшифровка", loaded[0].meetingSummary())
+            assertEquals("", excerptFrom("Тема: Встреча\n\n"))
+            assertTrue(excerptFrom("Тема: Встреча\n\nПервый тезис. Второй тезис.", 20).endsWith("…"))
+            // повреждённый файл не роняет загрузку
+            file.writeText("{не json", Charsets.UTF_8)
+            assertTrue(ProcessedStore.load(file).isEmpty())
         } finally {
             dir.deleteRecursively()
         }

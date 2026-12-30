@@ -18,11 +18,18 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import com.frozen12.transcriber.engine.Formats
+import com.frozen12.transcriber.engine.ProcessedRecord
 import com.frozen12.transcriber.engine.TranscriberModel
 import com.frozen12.transcriber.export.ResultExporter
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import kotlin.math.roundToInt
 
 private enum class Picker { MODEL, LANGUAGE, FORMAT, ADD }
@@ -43,7 +50,7 @@ fun FilesScreen(
         else permission.launch(perm)
     }
     var picker by rememberSaveable { mutableStateOf<Picker?>(null) }
-    var clear by rememberSaveable { mutableStateOf(false) }
+    val section = state.filesSection
     val pending = state.items.filter { it.status == ItemStatus.PENDING }
     val canAdd = !state.busy && !state.downloading
     val hasQueue = state.items.isNotEmpty()
@@ -55,91 +62,130 @@ fun FilesScreen(
                 verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 item {
                     ScreenHeader("Файлы") {
-                        if (hasQueue && canAdd) {
+                        if (canAdd && (hasQueue || section == FilesSection.PROCESSED)) {
                             TextButton({ picker = Picker.ADD }, Modifier.heightIn(min = 48.dp)) {
                                 Icon(AppIcons.Plus, null)
                                 Text("Добавить")
                             }
                         }
                     }
+                    Spacer(Modifier.height(2.dp))
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        val queueLabel = "Очередь" + if (state.items.isNotEmpty()) " · ${state.items.size}" else ""
+                        val doneLabel = "Обработанные" + if (state.processed.isNotEmpty()) " · ${state.processed.size}" else ""
+                        ChipButton(queueLabel, section == FilesSection.QUEUE, Modifier.weight(1f)) {
+                            vm.setFilesSection(FilesSection.QUEUE)
+                        }
+                        ChipButton(doneLabel, section == FilesSection.PROCESSED, Modifier.weight(1f)) {
+                            vm.setFilesSection(FilesSection.PROCESSED)
+                        }
+                    }
+                }
+                if (section == FilesSection.QUEUE) {
                     if (!hasQueue) {
-                        PrimaryButton("Выбрать файлы", onPickFiles, Modifier.fillMaxWidth(), canAdd, AppIcons.Plus)
-                        Spacer(Modifier.height(8.dp))
-                        SecondaryButton("Из диктофона телефона", ::importAudio, Modifier.fillMaxWidth(), canAdd, AppIcons.Library)
-                    }
-                }
-                val redundantStatus = state.status in listOf("Готов к работе", "Обработка завершена", "Добавлено файлов: ${state.items.size}")
-                if ((!redundantStatus && state.status.isNotBlank()) || state.downloadProgress != null) {
-                    item {
-                        Column {
-                            StatusLine(state.status)
-                            state.downloadProgress?.let { InlineProgress(it) }
+                        item {
+                            PrimaryButton("Выбрать файлы", onPickFiles, Modifier.fillMaxWidth(), canAdd, AppIcons.Plus)
+                            Spacer(Modifier.height(8.dp))
+                            SecondaryButton("Из диктофона телефона", ::importAudio, Modifier.fillMaxWidth(), canAdd, AppIcons.Library)
                         }
                     }
-                }
-                if (inline && showBar) item { ProcessingBar(vm, state) }
-                item {
-                    SectionCard(inset = 6.dp) {
-                        val language = if (state.model == TranscriberModel.GIGAAM) "RU + EN" else languageLabel(state.language)
-                        val download = if (state.modelReady[state.model] == true) "" else " · ${modelApproxSize(state.model)}"
-                        OptionRow(AppIcons.Levels, "Распознавание", "${state.model.title} · $language$download", enabled = canAdd) {
-                            picker = Picker.MODEL
-                        }
-                        HorizontalDivider(Modifier.padding(start = 52.dp), color = Palette.border)
-                        val formats = buildList {
-                            add(if (state.structured) "TXT с таймкодами" else "TXT")
-                            if (state.srt) add("SRT")
-                            if (state.diarization) add("Участники")
-                        }
-                        OptionRow(AppIcons.Document, "Формат вывода", formats.joinToString(" · "), Palette.green) {
-                            picker = Picker.FORMAT
-                        }
-                        HorizontalDivider(Modifier.padding(start = 52.dp), color = Palette.border)
-                        SwitchRow(AppIcons.Sparkles, "ИИ-саммари",
-                            if (state.aiEnabled) "${aiProviderLabel(state)} · ${aiModelLabel(state)}" else "Конспект по шаблону",
-                            state.aiEnabled, tint = Palette.yellow, onChange = vm::setAiEnabled)
-                        if (state.aiEnabled) {
-                            Row(Modifier.fillMaxWidth().padding(bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                                PromptTemplatePicker(state.aiPromptTemplate, vm::selectAiPromptTemplate, Modifier.weight(1f))
-                                AppIconButton(AppIcons.Controls, "Настроить ИИ", onConfigure, tint = Palette.accent2)
-                            }
-                            val problem = aiNotConfiguredReason(state)
-                            if (problem != null) {
-                                ErrorNotice(problem, Modifier.padding(top = 8.dp))
-                                LinkButton("Настроить ИИ", onClick = onConfigure)
-                            } else {
-                                val destination = if (state.aiProvider == "server") "на ваш сервер" else "в ${aiProviderLabel(state)}"
-                                Text("Расшифровка отправится $destination.", Modifier.padding(bottom = 6.dp),
-                                    style = MaterialTheme.typography.bodySmall, color = Palette.muted)
+                    val redundantStatus = state.status in listOf("Готов к работе", "Обработка завершена", "Добавлено файлов: ${state.items.size}")
+                    if ((!redundantStatus && state.status.isNotBlank()) || state.downloadProgress != null) {
+                        item {
+                            Column {
+                                StatusLine(state.status)
+                                state.downloadProgress?.let { InlineProgress(it) }
                             }
                         }
                     }
-                }
-                if (hasQueue) {
+                    if (inline && showBar) item { ProcessingBar(vm, state) }
                     item {
-                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                            SectionLabel("Очередь · ${state.items.size}", Modifier.weight(1f))
-                            if (!state.busy && state.items.any { it.status == ItemStatus.DONE }) {
-                                LinkButton("Убрать готовые") { clear = true }
-                            } else {
+                        SectionCard(inset = 6.dp) {
+                            val language = if (state.model == TranscriberModel.GIGAAM) "RU + EN" else languageLabel(state.language)
+                            val download = if (state.modelReady[state.model] == true) "" else " · ${modelApproxSize(state.model)}"
+                            OptionRow(AppIcons.Levels, "Распознавание", "${state.model.title} · $language$download", enabled = canAdd) {
+                                picker = Picker.MODEL
+                            }
+                            HorizontalDivider(Modifier.padding(start = 52.dp), color = Palette.border)
+                            val formats = buildList {
+                                add(if (state.structured) "TXT с таймкодами" else "TXT")
+                                if (state.srt) add("SRT")
+                                if (state.diarization) add("Участники")
+                            }
+                            OptionRow(AppIcons.Document, "Формат вывода", formats.joinToString(" · "), Palette.green) {
+                                picker = Picker.FORMAT
+                            }
+                            HorizontalDivider(Modifier.padding(start = 52.dp), color = Palette.border)
+                            SwitchRow(AppIcons.Sparkles, "ИИ-саммари",
+                                if (state.aiEnabled) "${aiProviderLabel(state)} · ${aiModelLabel(state)}" else "Конспект по шаблону",
+                                state.aiEnabled, tint = Palette.yellow, onChange = vm::setAiEnabled)
+                            if (state.aiEnabled) {
+                                Row(Modifier.fillMaxWidth().padding(bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    PromptTemplatePicker(state.aiPromptTemplate, vm::selectAiPromptTemplate, Modifier.weight(1f))
+                                    AppIconButton(AppIcons.Controls, "Настроить ИИ", onConfigure, tint = Palette.accent2)
+                                }
+                                val problem = aiNotConfiguredReason(state)
+                                if (problem != null) {
+                                    ErrorNotice(problem, Modifier.padding(top = 8.dp))
+                                    LinkButton("Настроить ИИ", onClick = onConfigure)
+                                } else {
+                                    val destination = if (state.aiProvider == "server") "на ваш сервер" else "в ${aiProviderLabel(state)}"
+                                    Text("Расшифровка отправится $destination.", Modifier.padding(bottom = 6.dp),
+                                        style = MaterialTheme.typography.bodySmall, color = Palette.muted)
+                                }
+                            }
+                        }
+                    }
+                    if (hasQueue) {
+                        item {
+                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                SectionLabel("Очередь · ${state.items.size}", Modifier.weight(1f))
                                 val estimate = pending.mapNotNull { it.estSec }.sum()
                                 if (estimate > 0) Text("≈ ${Formats.fmtDur(estimate)}", color = Palette.muted)
                             }
                         }
+                        items(state.items, key = { it.id }) { QueueItemCard(vm, it) }
+                    } else {
+                        item {
+                            if (state.processed.isNotEmpty()) {
+                                SectionCard {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        IconTile(AppIcons.CheckCircle, Palette.green)
+                                        Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
+                                            Text("Очередь пуста", color = Palette.fg, style = MaterialTheme.typography.titleSmall)
+                                            Text("Результаты сохранены в «Обработанных»: ${state.processed.size}.",
+                                                color = Palette.muted, style = MaterialTheme.typography.bodySmall)
+                                        }
+                                        LinkButton("Открыть") { vm.setFilesSection(FilesSection.PROCESSED) }
+                                    }
+                                }
+                            } else {
+                                Text("Можно добавить аудио и видео через «Поделиться» в другом приложении.",
+                                    color = Palette.muted, style = MaterialTheme.typography.bodySmall)
+                            }
+                        }
                     }
-                    items(state.items, key = { it.id }) { QueueItemCard(vm, it) }
                 } else {
-                    item {
-                        Text("Можно добавить аудио и видео через «Поделиться» в другом приложении.",
-                            color = Palette.muted, style = MaterialTheme.typography.bodySmall)
+                    if (state.processed.isEmpty()) {
+                        item { EmptyProcessedHint(hasQueue) }
+                    } else {
+                        item {
+                            Row(Modifier.fillMaxWidth().padding(top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                                SectionLabel("Обработанные записи · ${state.processed.size}", Modifier.weight(1f))
+                            }
+                        }
+                        items(state.processed, key = { it.id }) { rec -> ProcessedCard(vm, rec) }
+                        item {
+                            Text("Результаты сохраняются до удаления. Исходные записи остаются на своих местах.",
+                                color = Palette.muted, style = MaterialTheme.typography.bodySmall,
+                                modifier = Modifier.padding(horizontal = 4.dp))
+                        }
                     }
                 }
             }
-            if (!inline && showBar) ProcessingBar(vm, state)
+            if (section == FilesSection.QUEUE && !inline && showBar) ProcessingBar(vm, state)
         }
     }
-    if (clear) ConfirmRemoval("Убрать готовые файлы?", "Результаты исчезнут из очереди. Файлы в «Загрузки/Transcriber» останутся.",
-        { clear = false }, { vm.clearFinished(); clear = false }, "Убрать")
     val close = { picker = null }
     when (picker) {
         Picker.MODEL -> OptionsSheet("Распознавание", close) {
@@ -252,49 +298,121 @@ internal fun queueStatusColor(item: QueueItem): Color = when (item.status) {
 
 @Composable
 private fun QueueItemCard(vm: AppViewModel, item: QueueItem) {
-    val ctx = LocalContext.current
     var remove by remember { mutableStateOf(false) }
-    val done = item.status == ItemStatus.DONE
     SectionCard {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
-                Text(item.displayName(), color = Palette.fg, style = MaterialTheme.typography.titleSmall)
+                Text(item.name, color = Palette.fg, style = MaterialTheme.typography.titleSmall)
                 val info = buildList {
                     add(queueStatusText(item))
                     item.durationSec?.let { add(Formats.fmtDur(it)) }
                     if (item.isRecording) add("Микрофон")
                     if (item.status == ItemStatus.PENDING) item.estSec?.let { add("≈ ${Formats.fmtDur(it)}") }
-                    item.realSec?.let { add("Обработка: %.1f с".format(it)) }
                 }
                 Text(info.joinToString(" · "), color = queueStatusColor(item), style = MaterialTheme.typography.bodySmall)
             }
             if (item.status != ItemStatus.PROCESSING) {
                 MoreActions("Действия с файлом ${item.name}", buildList {
-                    if (done) {
-                        add(MenuAction("Поделиться текстом", AppIcons.Share) {
-                            ResultExporter.shareText(ctx, item.resultBase() + ".txt", "text/plain", item.resultText.orEmpty())
-                        })
-                        add(MenuAction("Повторить обработку", AppIcons.Refresh) { vm.reprocessItem(item.id) })
-                    }
                     add(MenuAction("Убрать из очереди", AppIcons.Close, true) { remove = true })
                 })
             }
         }
         item.error?.let { ErrorNotice(it, color = Palette.red) }
-        if (done) {
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                LinkButton("Открыть текст") { vm.openResult(item.id) }
-                if (!item.aiText.isNullOrBlank()) LinkButton("Саммари") { vm.openResult(item.id, showAi = true) }
-            }
-            if (item.aiError != null && item.aiText.isNullOrBlank()) ErrorNotice("Саммари не готово: ${item.aiError}")
-            if (item.txtFile == null) ErrorNotice("Текст не сохранён в «Загрузки». Откройте меню и выберите «Поделиться текстом».")
-        }
         if (item.status == ItemStatus.ERROR || item.status == ItemStatus.SKIPPED) {
             LinkButton("Повторить") { vm.reprocessItem(item.id) }
         }
     }
-    if (remove) ConfirmRemoval("Убрать файл из очереди?", "«${item.displayName()}» исчезнет из списка. Сохранённые файлы останутся на устройстве.",
+    if (remove) ConfirmRemoval("Убрать файл из очереди?", "«${item.name}» исчезнет из списка. Уже сохранённые обработанные записи останутся.",
         { remove = false }, { vm.removeItem(item.id); remove = false }, "Убрать")
+}
+
+@Composable
+private fun EmptyProcessedHint(hasQueue: Boolean) {
+    SectionCard {
+        Column(Modifier.fillMaxWidth().padding(vertical = 16.dp, horizontal = 8.dp),
+            horizontalAlignment = Alignment.CenterHorizontally) {
+            Icon(AppIcons.CheckCircle, null, tint = Palette.field, modifier = Modifier.size(42.dp))
+            Spacer(Modifier.height(10.dp))
+            Text("Обработанных записей пока нет", style = MaterialTheme.typography.titleMedium,
+                color = Palette.fg, textAlign = TextAlign.Center)
+            Spacer(Modifier.height(6.dp))
+            Text(
+                if (hasQueue) "Завершите обработку в очереди — результаты появятся здесь и сохранятся до удаления."
+                else "Загрузите аудио или видео и запустите обработку. Готовые расшифровки, саммари и субтитры появятся здесь и останутся после закрытия приложения.",
+                color = Palette.muted, style = MaterialTheme.typography.bodyMedium, textAlign = TextAlign.Center,
+                lineHeight = 22.sp,
+            )
+        }
+    }
+}
+
+private val archiveDate = SimpleDateFormat("d MMM yyyy, HH:mm", Locale.forLanguageTag("ru"))
+
+@Composable
+private fun ProcessedCard(vm: AppViewModel, rec: ProcessedRecord) {
+    val ctx = LocalContext.current
+    var remove by remember { mutableStateOf(false) }
+    val date = remember(rec.processedAt) { archiveDate.format(Date(rec.processedAt)) }
+    SectionCard {
+        Row(verticalAlignment = Alignment.Top) {
+            IconTile(if (rec.isRecording) AppIcons.Microphone else AppIcons.FileText, Palette.accent2)
+            Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
+                Text(rec.displayTitle(), color = Palette.fg, style = MaterialTheme.typography.titleMedium)
+                val meta = buildList {
+                    add(date)
+                    rec.durationSec?.let { add(Formats.fmtDur(it)) }
+                    add(if (rec.isRecording) "Микрофон" else "Файл")
+                }
+                Text(meta.joinToString(" · "), color = Palette.muted, style = MaterialTheme.typography.bodySmall)
+                if (!rec.topic.isNullOrBlank()) {
+                    Text(rec.name, color = Palette.muted, style = MaterialTheme.typography.bodySmall,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+            }
+            MoreActions("Действия с обработанной записью ${rec.name}", buildList {
+                add(MenuAction("Повторить обработку", AppIcons.Refresh) { vm.reprocessProcessed(rec.id) })
+                add(MenuAction("Поделиться текстом", AppIcons.Share) {
+                    ResultExporter.shareText(ctx, rec.resultBaseName() + ".txt", "text/plain", rec.resultText.orEmpty())
+                })
+                add(MenuAction("Удалить из обработанных", AppIcons.Trash, true) { remove = true })
+            })
+        }
+        val brief = remember(rec.id, rec.aiText, rec.resultText) { rec.meetingSummary() }
+        if (brief.isNotBlank()) {
+            Spacer(Modifier.height(10.dp))
+            Text(brief, color = Palette.fg, style = MaterialTheme.typography.bodyMedium,
+                maxLines = 3, overflow = TextOverflow.Ellipsis)
+        }
+        rec.aiError?.let {
+            if (!rec.hasAi()) {
+                Spacer(Modifier.height(6.dp))
+                ErrorNotice("Саммари не готово: $it")
+            }
+        }
+        val outputs = buildList {
+            if (!rec.resultText.isNullOrBlank() || rec.txtFile != null) add("Текст")
+            if (rec.hasAi()) add("Саммари")
+            if (!rec.srtText.isNullOrBlank() || rec.srtFile != null) add("Субтитры")
+        }
+        if (outputs.isNotEmpty()) {
+            Spacer(Modifier.height(8.dp))
+            Text("Результаты: " + outputs.joinToString(" · "), color = Palette.green,
+                style = MaterialTheme.typography.bodySmall)
+        }
+        FlowRow(Modifier.padding(top = 2.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            LinkButton("Открыть текст") { vm.openProcessedResult(rec.id) }
+            if (rec.hasAi()) LinkButton("Саммари") { vm.openProcessedResult(rec.id, showAi = true) }
+            val srt = rec.srtText
+            if (!srt.isNullOrBlank()) LinkButton("Субтитры") {
+                ResultExporter.shareText(ctx, rec.resultBaseName() + ".srt", "application/x-subrip", srt)
+            }
+        }
+    }
+    if (remove) ConfirmRemoval(
+        "Удалить обработанную запись?",
+        "«${rec.displayTitle()}» и её сохранённые результаты (TXT, саммари, SRT) исчезнут из приложения и из «Загрузки/Transcriber». Исходный аудиофайл не удалится.",
+        { remove = false }, { vm.deleteProcessed(rec.id); remove = false },
+    )
 }
 
 @Composable
