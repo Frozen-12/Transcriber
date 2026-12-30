@@ -3,22 +3,26 @@ package com.frozen12.transcriber.recorder
 import java.io.File
 import java.io.RandomAccessFile
 
-/** Запись с микрофона, сохранённая в приватной папке приложения (filesDir/recordings). */
+/** Запись диктофона или звонка в приватной папке приложения. */
 data class LocalRecording(
     val file: File,
     val name: String,
     val durationSec: Double,
     val sizeBytes: Long,
     val modifiedMs: Long,
+    val isCall: Boolean = false,
 )
 
 object LocalRecordings {
     fun dir(filesDir: File): File = File(filesDir, "recordings")
+    fun calls(dir: File): File = File(dir, "calls")
 
     fun list(dir: File): List<LocalRecording> {
-        val files = dir.listFiles { f -> f.isFile && f.name.endsWith(".wav", ignoreCase = true) } ?: return emptyList()
+        val files = listOf(dir, calls(dir)).flatMap { folder ->
+            folder.listFiles { f -> f.isFile && f.name.endsWith(".wav", ignoreCase = true) }.orEmpty().toList()
+        }
         return files.sortedByDescending { it.lastModified() }.map { f ->
-            LocalRecording(f, f.name, wavDurationSec(f), f.length(), f.lastModified())
+            LocalRecording(f, f.name, wavDurationSec(f), f.length(), f.lastModified(), f.parentFile == calls(dir))
         }
     }
 

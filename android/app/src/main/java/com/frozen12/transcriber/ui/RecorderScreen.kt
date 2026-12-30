@@ -101,7 +101,19 @@ fun RecorderScreen(vm: AppViewModel, state: UiState, modifier: Modifier = Modifi
                 }
             }
         }
-        item { RecordButton(state, ::start) }
+        if (state.calls.inCall || state.calls.recording) {
+            item {
+                SectionCard {
+                    Text(state.calls.title, color = Palette.fg, style = MaterialTheme.typography.titleMedium)
+                    StatusLine(state.calls.message)
+                    Spacer(Modifier.height(8.dp))
+                    CallAction(state.calls.recording)
+                }
+            }
+        } else item {
+            RecordButton(state, ::start)
+            if (state.calls.enabled) StatusLine(state.calls.message)
+        }
         item {
             SectionCard(inset = 6.dp) {
                 val ready = state.modelReady[TranscriberModel.TINYASR] == true
@@ -178,14 +190,19 @@ fun RecorderScreen(vm: AppViewModel, state: UiState, modifier: Modifier = Modifi
             text = {
                 OutlinedTextField(value = name, onValueChange = { name = it }, singleLine = true,
                     label = { Text("Новое имя") }, isError = !valid,
-                    supportingText = { Text(if (valid) "Копия в «Загрузки/Transcriber» тоже сменит имя. Расширение .wav добавится автоматически." else "Введите имя записи.") })
+                    supportingText = { Text(when {
+                        !valid -> "Введите имя записи."
+                        target.isCall -> "Расширение .wav добавится автоматически."
+                        else -> "Копия в «Загрузки/Transcriber» тоже сменит имя. Расширение .wav добавится автоматически."
+                    }) })
             },
             confirmButton = { TextButton({ vm.renameRecording(target, name); rename = null }, enabled = valid) { Text("Переименовать") } },
             dismissButton = { TextButton({ rename = null }) { Text("Отмена") } },
         )
     }
     delete?.let { target ->
-        ConfirmRemoval("Удалить запись?", "Файл «${target.name}», его копия в «Загрузки/Transcriber», связанные элементы очереди и результаты обработки будут удалены. Это действие нельзя отменить.",
+        val copy = if (target.isCall) "" else "его копия в «Загрузки/Transcriber», "
+        ConfirmRemoval("Удалить запись?", "Файл «${target.name}», ${copy}связанные элементы очереди и результаты обработки будут удалены. Это действие нельзя отменить.",
             onDismiss = { delete = null }, onConfirm = { vm.deleteRecording(target); delete = null })
     }
 }
@@ -310,6 +327,7 @@ private sealed class MyRecordingEntry(val timestamp: Long, val key: String) {
 }
 
 private val stamp = DateTimeFormatter.ofPattern("'Запись' yyyy-MM-dd HH-mm-ss'.wav'", Locale.ROOT)
+private val callStamp = DateTimeFormatter.ofPattern("yyyy-MM-dd HH-mm-ss-SSS'.wav'", Locale.ROOT)
 private val shortDate = DateTimeFormatter.ofPattern("d MMM yyyy", Locale.forLanguageTag("ru"))
 private val time = DateTimeFormatter.ofPattern("HH:mm:ss")
 
@@ -321,8 +339,15 @@ private fun RecordingCard(vm: AppViewModel, state: UiState, rec: LocalRecording,
     val current = player.path == rec.file.absolutePath
     val playing = current && player.playing
     val created = remember(rec.name) { runCatching { LocalDateTime.parse(rec.name, stamp) }.getOrNull() }
-    val date = created ?: Instant.ofEpochMilli(rec.modifiedMs).atZone(ZoneId.systemDefault()).toLocalDateTime()
+    val direction = rec.name.substringBefore(' ')
+    val callStart = remember(rec.name, rec.isCall) {
+        if (rec.isCall && direction in listOf("Входящий", "Исходящий", "Звонок"))
+            runCatching { LocalDateTime.parse(rec.name.substringAfter(' '), callStamp) }.getOrNull()
+        else null
+    }
+    val date = created ?: callStart ?: Instant.ofEpochMilli(rec.modifiedMs).atZone(ZoneId.systemDefault()).toLocalDateTime()
     val title = archived?.topic?.takeIf { it.isNotBlank() }
+        ?: callStart?.let { "$direction в ${it.format(time)}" }
         ?: created?.let { "Запись в ${it.format(time)}" }
         ?: rec.name.removeSuffix(".wav")
     val active = linked != null && linked.status != ItemStatus.DONE
@@ -340,7 +365,8 @@ private fun RecordingCard(vm: AppViewModel, state: UiState, rec: LocalRecording,
                     vm.openProcessedResult(archived.id)
                 } else Modifier)) {
                 Text(title, color = Palette.fg, style = MaterialTheme.typography.titleSmall)
-                Text("${Formats.fmtDur(rec.durationSec)}  ·  ${date.format(shortDate)}  ·  %.1f МБ".format(rec.sizeBytes / 1e6),
+                val prefix = if (rec.isCall) "Звонок  ·  " else ""
+                Text("$prefix${Formats.fmtDur(rec.durationSec)}  ·  ${date.format(shortDate)}  ·  %.1f МБ".format(rec.sizeBytes / 1e6),
                     color = Palette.muted, style = MaterialTheme.typography.bodySmall)
                 if (linked != null && active) Text(queueStatusText(linked),
                     color = queueStatusColor(linked), style = MaterialTheme.typography.bodySmall)
@@ -357,7 +383,7 @@ private fun RecordingCard(vm: AppViewModel, state: UiState, rec: LocalRecording,
                 add(MenuAction("Удалить", AppIcons.Trash, true, onDelete))
             })
         }
-        ArchivedDetails(archived)
+        ArchivedDetails(archived, rec.isCall)
         PlaybackProgress(current, player, archived?.durationSec ?: linked?.durationSec ?: rec.durationSec)
         ProcessedLinks(vm, archived)
     }
@@ -428,7 +454,7 @@ private fun formatWatchedSize(bytes: Long): String? = when {
 }
 
 @Composable
-private fun ArchivedDetails(archived: ProcessedRecord?) {
+private fun ArchivedDetails(archived: ProcessedRecord?, isCall: Boolean = false) {
     if (archived == null) return
     Spacer(Modifier.height(10.dp))
     Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(Palette.panel2)
@@ -436,7 +462,12 @@ private fun ArchivedDetails(archived: ProcessedRecord?) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Icon(AppIcons.Sparkles, null, tint = Palette.yellow, modifier = Modifier.size(16.dp))
             Spacer(Modifier.width(6.dp))
-            Text(archived.topic?.takeIf { it.isNotBlank() } ?: "Встреча обработана",
+            val fallback = when {
+                !isCall -> "Встреча обработана"
+                archived.resultText.isNullOrBlank() -> "Речь не распознана"
+                else -> "Звонок обработан"
+            }
+            Text(archived.topic?.takeIf { it.isNotBlank() } ?: fallback,
                 color = Palette.fg, style = MaterialTheme.typography.titleSmall)
         }
         val brief = remember(archived.id, archived.aiText, archived.resultText) { archived.meetingSummary() }

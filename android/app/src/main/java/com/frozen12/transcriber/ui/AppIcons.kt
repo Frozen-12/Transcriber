@@ -19,6 +19,7 @@ object AppIcons {
             strokeLineWidth = 1.8f, strokeLineCap = StrokeCap.Round, strokeLineJoin = StrokeJoin.Round,
         ).build()
 
+    val Phone by lazy { outline("Phone", "M6,3H8L10,8L7.8,10.2Q10,14.2 13.8,16.2L16,14L21,16V18Q21,21 18,21Q5,19 3,6Q3,3 6,3Z") }
     val Microphone by lazy { outline("Microphone", "M8,6a4,4 0 0,1 8,0v5a4,4 0 0,1 -8,0zM4.5,11a7.5,7.5 0 0,0 15,0M12,18.5V22M9,22h6") }
     val Library by lazy { outline("Library", "M2,7Q2,4 5,4H9L12,7H19Q22,7 22,10V17Q22,20 19,20H5Q2,20 2,17ZM2,10H22") }
     val Document by lazy { outline("Document", "M14,2H6Q4,2 4,4V20Q4,22 6,22H18Q20,22 20,20V8ZM14,2V8H20M8,12H16M8,16H13") }

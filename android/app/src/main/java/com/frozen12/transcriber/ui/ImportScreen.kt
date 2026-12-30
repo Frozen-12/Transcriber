@@ -35,6 +35,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -44,7 +45,6 @@ import com.frozen12.transcriber.engine.DeviceRecording
 import com.frozen12.transcriber.engine.Formats
 import java.text.SimpleDateFormat
 import java.util.Date
-import java.util.Locale
 
 /** Полноэкранный список записей из медиатеки устройства (системный Диктофон и др.). */
 @Composable
@@ -178,7 +178,7 @@ private fun ImportRow(rec: DeviceRecording, selected: Boolean, onToggle: () -> U
                 val meta = ArrayList<String>()
                 rec.durationSec?.let { meta.add(Formats.fmtDur(it)) }
                 if (rec.dateAddedSec > 0) {
-                    meta.add(SimpleDateFormat("dd.MM.yyyy HH:mm", Locale.getDefault()).format(Date(rec.dateAddedSec * 1000)))
+                    meta.add(SimpleDateFormat("dd.MM.yyyy HH:mm", LocalConfiguration.current.locales[0]).format(Date(rec.dateAddedSec * 1000)))
                 }
                 if (rec.folder.isNotEmpty()) meta.add(rec.folder)
                 Text(

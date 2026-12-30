@@ -27,6 +27,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import com.frozen12.transcriber.engine.Formats
+import com.frozen12.transcriber.calls.Calls
 import com.frozen12.transcriber.engine.ProcessedRecord
 import com.frozen12.transcriber.engine.TranscriberModel
 import com.frozen12.transcriber.export.ResultExporter
@@ -134,7 +135,13 @@ fun FilesScreen(
                                     LinkButton("Настроить ИИ", onClick = onConfigure)
                                 } else {
                                     val destination = if (state.aiProvider == "server") "на ваш сервер" else "в ${aiProviderLabel(state)}"
-                                    Text("Расшифровка отправится $destination.", Modifier.padding(bottom = 6.dp),
+                                    val skipCalls = state.items.any { it.isCall } && !Calls.prefs(ctx).getBoolean("ai", false)
+                                    val notice = when {
+                                        skipCalls && state.items.all { it.isCall } -> "Для звонков отправка текста отключена в настройках записи звонков."
+                                        skipCalls -> "Текст отправится $destination, кроме расшифровок звонков."
+                                        else -> "Расшифровка отправится $destination."
+                                    }
+                                    Text(notice, Modifier.padding(bottom = 6.dp),
                                         style = MaterialTheme.typography.bodySmall, color = Palette.muted)
                                 }
                             }
@@ -310,7 +317,7 @@ private fun QueueItemCard(vm: AppViewModel, item: QueueItem) {
                 val info = buildList {
                     add(queueStatusText(item))
                     item.durationSec?.let { add(Formats.fmtDur(it)) }
-                    if (item.isRecording) add("Микрофон")
+                    if (item.isRecording) add(if (item.isCall) "Звонок" else "Микрофон")
                     if (item.status == ItemStatus.PENDING) item.estSec?.let { add("≈ ${Formats.fmtDur(it)}") }
                 }
                 Text(info.joinToString(" · "), color = queueStatusColor(item), style = MaterialTheme.typography.bodySmall)
@@ -359,13 +366,13 @@ private fun ProcessedCard(vm: AppViewModel, rec: ProcessedRecord) {
     val date = remember(rec.processedAt) { archiveDate.format(Date(rec.processedAt)) }
     SectionCard {
         Row(verticalAlignment = Alignment.Top) {
-            IconTile(if (rec.isRecording) AppIcons.Microphone else AppIcons.FileText, Palette.accent2)
+            IconTile(when { rec.isCall -> AppIcons.Phone; rec.isRecording -> AppIcons.Microphone; else -> AppIcons.FileText }, Palette.accent2)
             Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
                 Text(rec.displayTitle(), color = Palette.fg, style = MaterialTheme.typography.titleMedium)
                 val meta = buildList {
                     add(date)
                     rec.durationSec?.let { add(Formats.fmtDur(it)) }
-                    add(if (rec.isRecording) "Микрофон" else "Файл")
+                    add(when { rec.isCall -> "Звонок"; rec.isRecording -> "Микрофон"; else -> "Файл" })
                 }
                 Text(meta.joinToString(" · "), color = Palette.muted, style = MaterialTheme.typography.bodySmall)
                 if (!rec.topic.isNullOrBlank()) {

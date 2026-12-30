@@ -26,16 +26,21 @@ import com.frozen12.transcriber.engine.Formats
 import com.frozen12.transcriber.export.ResultExporter
 
 // Подсветка реплик не меняет исходный текст при выделении, копировании и отправке.
-private val speakerPrefix = Regex("""(?m)^Участник (\d+):""")
+private val speakerPrefix = Regex("""(?m)^(?:\[[^\]\n]+] )?((?:Участник (\d+)|Я|Собеседник):)""")
 
 private fun readableText(text: String) = buildAnnotatedString {
     append(text)
     val colors = listOf(Palette.accent2, Palette.green, Palette.yellow, Palette.red)
     for (match in speakerPrefix.findAll(text)) {
-        val number = match.groupValues[1].toIntOrNull() ?: continue
+        val label = match.groups[1] ?: continue
+        val number = when (label.value) {
+            "Я:" -> 1
+            "Собеседник:" -> 2
+            else -> match.groupValues[2].toIntOrNull() ?: continue
+        }
         if (number < 1) continue
         addStyle(SpanStyle(color = colors[(number - 1) % colors.size], fontWeight = FontWeight.SemiBold),
-            match.range.first, match.range.last + 1)
+            label.range.first, label.range.last + 1)
     }
 }
 
@@ -73,7 +78,7 @@ fun ResultScreen(vm: AppViewModel, state: UiState, item: QueueItem) {
                 val info = buildList {
                     if (!item.topic.isNullOrBlank()) add(item.name)
                     item.durationSec?.let { add(Formats.fmtDur(it)) }
-                    if (item.isRecording) add("Микрофон")
+                    if (item.isRecording) add(if (item.isCall) "Звонок" else "Микрофон")
                     item.realSec?.let { add("Обработка: %.1f с".format(it)) }
                 }
                 if (info.isNotEmpty()) Text(info.joinToString("  ·  "), color = Palette.muted, style = MaterialTheme.typography.bodySmall)

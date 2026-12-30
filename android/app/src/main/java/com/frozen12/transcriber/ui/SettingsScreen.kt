@@ -54,7 +54,7 @@ import com.frozen12.transcriber.monitor.WatchedFolder
 
 enum class SettingsPage(val title: String) {
     MODELS("Модели распознавания"), AI("Подключение к ИИ"), PROMPT("Промпт для саммари"),
-    WHISPER("Словарь Whisper"), WATCHED("Папки для мониторинга"), ABOUT("О приложении")
+    WHISPER("Словарь Whisper"), WATCHED("Папки для мониторинга"), CALLS("Запись звонков"), ABOUT("О приложении")
 }
 
 @Composable
@@ -78,6 +78,7 @@ fun SettingsScreen(vm: AppViewModel, state: UiState, page: SettingsPage?, open: 
                     SettingsPage.PROMPT -> PromptCard(vm, state)
                     SettingsPage.WHISPER -> WhisperPromptCard(vm, state)
                     SettingsPage.WATCHED -> WatchedFoldersCard(vm, state, onAddWatchFolder)
+                    SettingsPage.CALLS -> CallSettings(state)
                     SettingsPage.ABOUT -> AboutCard()
                     null -> {
                         ScreenHeader("Настройки")
@@ -86,6 +87,11 @@ fun SettingsScreen(vm: AppViewModel, state: UiState, page: SettingsPage?, open: 
                             val detail = if (state.watchedFolders.isEmpty()) "Выберите папки с аудио и видео"
                             else "Папок: ${state.watchedFolders.size} · файлов: ${state.watchedFiles.size}"
                             OptionRow(AppIcons.Folder, "Папки для мониторинга", detail) { open(SettingsPage.WATCHED) }
+                            HorizontalDivider(Modifier.padding(start = 52.dp), color = Palette.border)
+                            OptionRow(AppIcons.Phone, "Запись звонков",
+                                if (state.calls.enabled) state.calls.title else "Shizuku · выключено", Palette.green) {
+                                open(SettingsPage.CALLS)
+                            }
                         }
                         SectionLabel("Распознавание", Modifier.padding(top = 8.dp))
                         SectionCard(inset = 4.dp) {

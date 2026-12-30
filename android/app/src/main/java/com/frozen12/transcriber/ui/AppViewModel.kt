@@ -10,6 +10,9 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.frozen12.transcriber.audio.AudioDecoder
 import com.frozen12.transcriber.audio.MediaTypes
+import com.frozen12.transcriber.calls.Calls
+import com.frozen12.transcriber.calls.CallState
+import com.frozen12.transcriber.calls.CallPcm
 import com.frozen12.transcriber.monitor.FolderScan
 import com.frozen12.transcriber.monitor.WatchedFile
 import com.frozen12.transcriber.monitor.WatchedFiles
@@ -104,6 +107,12 @@ fun QueueItem.resultBase(): String {
     return if (topic.isNullOrBlank()) stem else "$stem — $topic"
 }
 
+internal val QueueItem.isCall: Boolean
+    get() = isRecording && uri.path?.substringBeforeLast('/')?.endsWith("/recordings/calls") == true
+
+internal val ProcessedRecord.isCall: Boolean
+    get() = isRecording && sourcePath?.substringBeforeLast('/')?.endsWith("/recordings/calls") == true
+
 /** Представление архивной записи в виде элемента для экрана результата. */
 fun ProcessedRecord.toQueueItem(): QueueItem = QueueItem(
     id = -(abs(id.hashCode().toLong()) + 1L),
@@ -159,6 +168,7 @@ data class UiState(
     val filesSection: FilesSection = FilesSection.QUEUE,
     // запись с микрофона
     val recorder: RecorderController.State = RecorderController.State(),
+    val calls: CallState = CallState(),
     val liveTranscriptEnabled: Boolean = true,
     val noiseSuppressionAvailable: Boolean = false,
     val noiseSuppressionEnabled: Boolean = false,
@@ -219,6 +229,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     @Volatile private var aiSignal: CancelSignal? = null
     // Запись, завершившаяся во время обработки очереди: запустить её распознавание после текущей очереди.
     @Volatile private var autoStartAfterQueue = false
+    private val pendingCalls = java.util.concurrent.ConcurrentHashMap.newKeySet<Long>()
     private val player: RecordingPlayer by lazy { RecordingPlayer(viewModelScope, app) }
     private val watchScanLock = Any()
     private var watchScanJob: Job? = null
@@ -270,6 +281,26 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
         viewModelScope.launch {
             RecorderController.finished.collect { fin -> onRecordingFinished(fin) }
+        }
+        viewModelScope.launch {
+            Calls.state.collect { calls ->
+                if (calls.inCall && !_state.value.calls.inCall) stopPlayer()
+                _state.update { it.copy(calls = calls) }
+            }
+        }
+        viewModelScope.launch {
+            Calls.finished.collect { file ->
+                refreshRecordings()
+                if (!Calls.prefs(app).getBoolean("auto", false) || !file.isFile) return@collect
+                val uri = Uri.fromFile(file)
+                if (_state.value.items.any { it.uri == uri }) return@collect
+                val duration = LocalRecordings.wavDurationSec(file)
+                val item = QueueItem(nextId.getAndIncrement(), uri, file.name, durationSec = duration,
+                    estSec = estimate(_state.value.model, duration), isRecording = true)
+                _state.update { it.copy(items = it.items + item) }
+                pendingCalls.add(item.id)
+                maybeAutoProcess()
+            }
         }
         viewModelScope.launch {
             player.state.collect { ps -> _state.update { it.copy(player = ps) } }
@@ -716,6 +747,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     fun startRecording() {
         val st = _state.value
+        if (st.calls.inCall || st.calls.recording) return
         // Запись можно начинать и во время обработки очереди (распознавание идёт в другой корутине,
         // у диктофона своя потоковая сессия TinyASR). Нельзя только во время загрузки модели.
         if (st.downloading || st.recorder.active || st.recorder.starting) return
@@ -794,13 +826,21 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
      */
     @Synchronized
     private fun maybeAutoProcess() {
-        if (!autoStartAfterQueue) return
         val st = _state.value
+        if (st.busy || st.downloading || st.recorder.active || st.recorder.starting) return
+        if (pendingCalls.isNotEmpty()) {
+            val ids = st.items.filter { it.id in pendingCalls && it.status == ItemStatus.PENDING }.map { it.id }
+            pendingCalls.clear()
+            if (ids.isNotEmpty() && Calls.prefs(getApplication()).getBoolean("auto", false)) {
+                launchQueue(ids)
+                return
+            }
+        }
+        if (!autoStartAfterQueue) return
         if (!st.autoProcessRecording) {
             autoStartAfterQueue = false
             return
         }
-        if (st.busy || st.downloading || st.recorder.active || st.recorder.starting) return
         if (st.items.none { it.status == ItemStatus.PENDING }) {
             autoStartAfterQueue = false
             return
@@ -1041,7 +1081,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch(Dispatchers.IO) {
             val ctx = getApplication<Application>()
             val dir = LocalRecordings.dir(ctx.filesDir)
-            val target = File(dir, newName)
+            val target = File(oldFile.parentFile, newName)
             if (target.exists()) {
                 _state.update { it.copy(status = "Файл «$newName» уже существует") }
                 return@launch
@@ -1054,7 +1094,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 _state.update { it.copy(status = "Не удалось переименовать запись") }
                 return@launch
             }
-            ResultExporter.renameDownload(ctx, oldFile.name, newName, target)
+            if (!rec.isCall) ResultExporter.renameDownload(ctx, oldFile.name, newName, target)
             val oldUri = Uri.fromFile(oldFile)
             val newUri = Uri.fromFile(target)
             val archived = _state.value.processed
@@ -1092,7 +1132,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 withContext(Dispatchers.Main) { runCatching { player.stop() } }
             }
             runCatching { file.delete() }
-            ResultExporter.deleteDownload(ctx, rec.name)
+            if (!rec.isCall) ResultExporter.deleteDownload(ctx, rec.name)
             val uri = Uri.fromFile(file)
             val linked = _state.value.processed.filter {
                 it.sourceKey == uri.toString() || it.sourcePath == file.absolutePath
@@ -1460,6 +1500,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             }
             return
         }
+        launchQueue(pending.map { it.id })
+    }
+
+    private fun launchQueue(ids: List<Long>) {
         stopNow = false
         aiSignal = null
         _state.update {
@@ -1469,7 +1513,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             )
         }
         processJob = viewModelScope.launch(Dispatchers.IO) {
-            runQueue(pending.map { it.id })
+            runQueue(ids)
         }
     }
 
@@ -1497,27 +1541,43 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 val t0 = System.currentTimeMillis()
                 try {
                     val ctx = getApplication<Application>()
-                    val pcm = AudioDecoder.decode(ctx, item.uri)
+                    val call = item.uri.path?.takeIf { item.uri.scheme == "file" }?.let { File(it) }
+                        ?.takeIf { it.parentFile == LocalRecordings.calls(LocalRecordings.dir(ctx.filesDir)) }
+                        ?.let { CallPcm(it) }
+                    val separate = call?.channels == 2 && diarOn
+                    val pcm = when {
+                        separate -> FloatArray(0)
+                        call == null -> AudioDecoder.decode(ctx, item.uri)
+                        else -> {
+                            check(call.frames * 4L < Runtime.getRuntime().maxMemory() / 2) {
+                                "Недостаточно памяти для расшифровки длинного звонка целиком"
+                            }
+                            call.read(0, call.frames)
+                        }
+                    }
                     checkStopped()
-                    if (pcm.size < 1600) throw RuntimeException("Слишком короткая запись")
-                    val dur = pcm.size / 16000.0
+                    val frames = call?.frames ?: pcm.size
+                    if (frames < 1600) throw RuntimeException("Слишком короткая запись")
+                    val dur = frames / 16000.0
                     updateItem(id) { it.copy(durationSec = dur) }
                     _state.update { it.copy(processingStage = "Распознавание") }
                     val langNow = langArg(_state.value.language)
                     val progressCb: (Float) -> Unit = { p ->
                         checkStopped()
-                        updateItem(id) { it.copy(progress = if (diarOn) p * 0.7f else p) }
+                        updateItem(id) { it.copy(progress = if (diarOn && !separate) p * 0.7f else p) }
                     }
-                    var segments: List<Segment> = when {
+                    fun recognize(audio: FloatArray, progress: (Float) -> Unit): List<Segment> = when {
                         whisper != null -> whisper!!.transcribe(
-                            pcm, langNow, _state.value.whisperPrompt, progressCb,
+                            audio, langNow, _state.value.whisperPrompt, progress,
                         )
-                        tiny != null -> tiny!!.transcribe(pcm, langNow, progressCb)
-                        else -> giga!!.transcribe(pcm, progressCb)
+                        tiny != null -> tiny!!.transcribe(audio, langNow, progress)
+                        else -> giga!!.transcribe(audio, progress)
                     }
+                    var segments = if (separate) checkNotNull(call).recognizeStereo(progressCb, ::recognize)
+                        else recognize(pcm, progressCb)
                     checkStopped()
                     // Диаризация: подписи «Участник N» для фраз (sherpa-onnx, модели ~35 МБ)
-                    if (diarOn && segments.any { it.text.isNotBlank() }) {
+                    if (diarOn && !separate && segments.any { it.text.isNotBlank() }) {
                         _state.update { it.copy(processingStage = "Определение участников") }
                         try {
                             val df = File(store.diarizationDir, ModelFiles.DIARIZATION_SEG_NAME)
@@ -1559,16 +1619,17 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     val realSec = (System.currentTimeMillis() - t0) / 1000.0
                     val structured = _state.value.structured
                     val wantSrt = _state.value.srt
-                    val plain = Formats.plainText(segments)
-                    val txt = if (structured) Formats.structuredText(segments) else plain + "\n"
-                    val srtText = if (wantSrt) Formats.srt(segments) else null
+                    val plain = Formats.plainText(segments, separate)
+                    val txt = if (structured) Formats.structuredText(segments, separate) else plain + "\n"
+                    val srtText = if (wantSrt) Formats.srt(segments, separate) else null
                     // ИИ-саммари с краткой темой встречи (попадает в имена файлов)
                     var aiText: String? = null
                     var aiFile: String? = null
                     var aiErr: String? = null
                     var topic: String? = null
                     val cfg = aiConfig(_state.value)
-                    if (cfg.enabled && plain.isNotEmpty()) {
+                    val allowSummary = call == null || Calls.prefs(ctx).getBoolean("ai", false)
+                    if (cfg.enabled && allowSummary && plain.isNotEmpty()) {
                         _state.update {
                             it.copy(status = "Саммари (${cfg.label}): ${item.name}", processingStage = "ИИ-саммари")
                         }
@@ -1655,7 +1716,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 )
             }
             // Если пользователь остановил обработку, новую запись автоматически не запускаем.
-            if (stopped || skippedRest) autoStartAfterQueue = false
+            if (stopped || skippedRest) {
+                autoStartAfterQueue = false
+                pendingCalls.clear()
+            }
             refreshModels()
             refreshEstimate()
             maybeAutoProcess()

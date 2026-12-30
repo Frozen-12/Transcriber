@@ -24,7 +24,12 @@ object Formats {
         return "%02d:%02d:%02d,%03d".format(h, m, s, msPart)
     }
 
-    fun speakerLabel(spk: Int?): String = if (spk != null) "Участник ${spk + 1}" else ""
+    fun speakerLabel(spk: Int?, call: Boolean = false): String = when {
+        spk == null -> ""
+        call && spk == 0 -> "Я"
+        call && spk == 1 -> "Собеседник"
+        else -> "Участник ${spk + 1}"
+    }
 
     private fun normText(t: String): String = t.trim().replace(Regex("\\s+"), " ")
 
@@ -33,7 +38,7 @@ object Formats {
      * С участниками — подряд идущие фразы одного участника склеиваются в строку
      * «Участник N: …» (как в настольной версии).
      */
-    fun plainText(segments: List<Segment>): String {
+    fun plainText(segments: List<Segment>, call: Boolean = false): String {
         if (segments.none { it.speaker != null }) {
             return segments.joinToString(" ") { it.text }.trim()
         }
@@ -43,7 +48,7 @@ object Formats {
         val cur = StringBuilder()
         fun flush() {
             if (cur.isNotEmpty()) {
-                val pref = if (curSpk != null) speakerLabel(curSpk) + ": " else ""
+                val pref = if (curSpk != null) speakerLabel(curSpk, call) + ": " else ""
                 lines.add(pref + cur.toString())
                 cur.setLength(0)
             }
@@ -63,17 +68,17 @@ object Formats {
         return lines.joinToString("\n")
     }
 
-    fun structuredText(segments: List<Segment>): String =
+    fun structuredText(segments: List<Segment>, call: Boolean = false): String =
         segments.mapNotNull { s ->
             val t = normText(s.text)
             if (t.isEmpty()) null
             else {
-                val pref = if (s.speaker != null) speakerLabel(s.speaker) + ": " else ""
+                val pref = if (s.speaker != null) speakerLabel(s.speaker, call) + ": " else ""
                 "[${fmtDur(s.start)} – ${fmtDur(s.end)}] $pref$t"
             }
         }.joinToString("\n") + "\n"
 
-    fun srt(segments: List<Segment>): String {
+    fun srt(segments: List<Segment>, call: Boolean = false): String {
         val sb = StringBuilder()
         var idx = 0
         for (s in segments) {
@@ -83,7 +88,7 @@ object Formats {
             if (idx > 1) sb.append('\n')
             sb.append(idx).append('\n')
             sb.append(srtTs(s.start)).append(" --> ").append(srtTs(s.end)).append('\n')
-            if (s.speaker != null) sb.append(speakerLabel(s.speaker)).append(": ")
+            if (s.speaker != null) sb.append(speakerLabel(s.speaker, call)).append(": ")
             sb.append(t).append('\n')
         }
         return sb.toString()

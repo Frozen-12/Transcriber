@@ -52,7 +52,7 @@ fun TranscriberApp(vm: AppViewModel, state: UiState, onPickFiles: () -> Unit, on
 
 @Composable
 private fun MainTabs(vm: AppViewModel, state: UiState, onPickFiles: () -> Unit, onPickWatchFolder: () -> Unit) {
-    val recording = state.recorder.active || state.recorder.starting
+    val recording = state.recorder.active || state.recorder.starting || state.calls.recording
     val pendingCount = state.items.count { it.status == ItemStatus.PENDING || it.status == ItemStatus.PROCESSING }
     val tabs = rememberSaveableStateHolder()
     var page by rememberSaveable { mutableStateOf<SettingsPage?>(null) }
