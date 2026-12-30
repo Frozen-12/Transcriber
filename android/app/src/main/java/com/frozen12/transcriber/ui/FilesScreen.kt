@@ -185,7 +185,7 @@ fun FilesScreen(
                                 SectionLabel("Обработанные записи · ${state.processed.size}", Modifier.weight(1f))
                             }
                         }
-                        items(state.processed, key = { it.id }) { rec -> ProcessedCard(vm, rec) }
+                        items(state.processed, key = { it.id }) { rec -> ProcessedCard(vm, state, rec) }
                         item {
                             Text("Результаты сохраняются до удаления. Исходные записи остаются на своих местах.",
                                 color = Palette.muted, style = MaterialTheme.typography.bodySmall,
@@ -360,9 +360,10 @@ private fun EmptyProcessedHint(hasQueue: Boolean) {
 private val archiveDate = SimpleDateFormat("d MMM yyyy, HH:mm", Locale.forLanguageTag("ru"))
 
 @Composable
-private fun ProcessedCard(vm: AppViewModel, rec: ProcessedRecord) {
+private fun ProcessedCard(vm: AppViewModel, state: UiState, rec: ProcessedRecord) {
     val ctx = LocalContext.current
     var remove by remember { mutableStateOf(false) }
+    val summaryBusy = state.summaryBusyId == rec.id
     val date = remember(rec.processedAt) { archiveDate.format(Date(rec.processedAt)) }
     SectionCard {
         Row(verticalAlignment = Alignment.Top) {
@@ -382,6 +383,9 @@ private fun ProcessedCard(vm: AppViewModel, rec: ProcessedRecord) {
             }
             MoreActions("Действия с обработанной записью ${rec.name}", buildList {
                 add(MenuAction("Повторить обработку", AppIcons.Refresh) { vm.reprocessProcessed(rec.id) })
+                if (!rec.resultText.isNullOrBlank()) add(MenuAction(
+                    if (rec.hasAi()) "Обновить саммари" else "Подготовить саммари", AppIcons.Sparkles,
+                ) { vm.prepareSummary(rec.id) })
                 add(MenuAction("Поделиться текстом", AppIcons.Share) {
                     ResultExporter.shareText(ctx, rec.resultBaseName() + ".txt", "text/plain", rec.resultText.orEmpty())
                 })
@@ -395,10 +399,8 @@ private fun ProcessedCard(vm: AppViewModel, rec: ProcessedRecord) {
                 maxLines = 3, overflow = TextOverflow.Ellipsis)
         }
         rec.aiError?.let {
-            if (!rec.hasAi()) {
-                Spacer(Modifier.height(6.dp))
-                ErrorNotice("Саммари не готово: $it")
-            }
+            Spacer(Modifier.height(6.dp))
+            ErrorNotice(if (rec.hasAi()) "Не удалось обновить саммари: $it" else "Саммари не готово: $it")
         }
         val outputs = buildList {
             if (!rec.resultText.isNullOrBlank() || rec.txtFile != null) add("Текст")
@@ -413,6 +415,11 @@ private fun ProcessedCard(vm: AppViewModel, rec: ProcessedRecord) {
         FlowRow(Modifier.padding(top = 2.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             LinkButton("Открыть текст") { vm.openProcessedResult(rec.id) }
             if (rec.hasAi()) LinkButton("Саммари") { vm.openProcessedResult(rec.id, showAi = true) }
+            if (summaryBusy) Text("Подготовка саммари…", Modifier.padding(horizontal = 8.dp, vertical = 12.dp),
+                color = Palette.accent2, style = MaterialTheme.typography.bodySmall)
+            else if (!rec.hasAi() && !rec.resultText.isNullOrBlank()) LinkButton("Подготовить саммари") {
+                vm.prepareSummary(rec.id)
+            }
             val srt = rec.srtText
             if (!srt.isNullOrBlank()) LinkButton("Субтитры") {
                 ResultExporter.shareText(ctx, rec.resultBaseName() + ".srt", "application/x-subrip", srt)

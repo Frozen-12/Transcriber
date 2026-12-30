@@ -48,31 +48,41 @@ private fun readableText(text: String) = buildAnnotatedString {
 fun ResultScreen(vm: AppViewModel, state: UiState, item: QueueItem) {
     BackHandler { vm.closeResult() }
     val ctx = LocalContext.current
+    val archived = state.processed.firstOrNull { it.id == state.resultProcessedId }
+        ?: state.processed.firstOrNull { it.sourceKey == item.uri.toString() }
     val hasAi = !item.aiText.isNullOrBlank()
     var ai by rememberSaveable(item.id) { mutableStateOf(state.resultShowAi && hasAi) }
-    val text = (if (ai) item.aiText else item.resultText).orEmpty().trim()
-    val name = item.resultBase() + if (ai) ".ai.txt" else ".txt"
+    var hadAi by remember(item.id) { mutableStateOf(hasAi) }
+    LaunchedEffect(hasAi) {
+        if (hasAi && !hadAi) ai = true
+        hadAi = hasAi
+    }
+    val showingAi = ai && hasAi
+    val text = (if (showingAi) item.aiText else item.resultText).orEmpty().trim()
+    val name = item.resultBase() + if (showingAi) ".ai.txt" else ".txt"
+    val summaryBusy = archived != null && state.summaryBusyId == archived.id
+    val canSummarize = archived != null && !archived.resultText.isNullOrBlank()
     Box(Modifier.fillMaxSize().background(Palette.bg).safeDrawingPadding(), contentAlignment = Alignment.TopCenter) {
         Column(Modifier.widthIn(max = 680.dp).fillMaxSize().padding(horizontal = 16.dp)) {
             TopBackBar("Результат", vm::closeResult) {
-                AppIconButton(AppIcons.Copy, if (ai) "Скопировать саммари" else "Скопировать текст", {
+                AppIconButton(AppIcons.Copy, if (showingAi) "Скопировать саммари" else "Скопировать текст", {
                     runCatching { ctx.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText(name, text)) }
                         .onFailure { Toast.makeText(ctx, "Не удалось скопировать. Попробуйте «Поделиться».", Toast.LENGTH_LONG).show() }
                         .onSuccess { if (Build.VERSION.SDK_INT < 33) Toast.makeText(ctx, "Текст скопирован", Toast.LENGTH_SHORT).show() }
                 }, enabled = text.isNotEmpty())
-                AppIconButton(AppIcons.Share, if (ai) "Поделиться саммари" else "Поделиться текстом", {
+                AppIconButton(AppIcons.Share, if (showingAi) "Поделиться саммари" else "Поделиться текстом", {
                     ResultExporter.shareText(ctx, name, "text/plain", text)
                 }, tint = Palette.accent2)
             }
             if (hasAi) {
                 Row(Modifier.fillMaxWidth().padding(bottom = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    ChipButton("Текст", !ai, Modifier.weight(1f)) { ai = false }
-                    ChipButton("Саммари", ai, Modifier.weight(1f)) { ai = true }
+                    ChipButton("Текст", !showingAi, Modifier.weight(1f)) { ai = false }
+                    ChipButton("Саммари", showingAi, Modifier.weight(1f)) { ai = true }
                 }
             }
             val transcriptScroll = rememberScrollState()
             val summaryScroll = rememberScrollState()
-            Column(Modifier.weight(1f).verticalScroll(if (ai) summaryScroll else transcriptScroll)
+            Column(Modifier.weight(1f).verticalScroll(if (showingAi) summaryScroll else transcriptScroll)
                 .padding(horizontal = 4.dp, vertical = 16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 SectionLabel(item.topic?.takeIf { it.isNotBlank() } ?: item.resultBase())
                 val info = buildList {
@@ -87,7 +97,33 @@ fun ResultScreen(vm: AppViewModel, state: UiState, item: QueueItem) {
                     Text(remember(text) { readableText(text.ifBlank { "Речь не распознана. Проверьте язык и повторите обработку." }) },
                         style = MaterialTheme.typography.bodyLarge, color = Palette.fg)
                 }
-                item.aiError?.let { ErrorNotice("Саммари не готово: $it") }
+                item.aiError?.let {
+                    ErrorNotice(if (hasAi) "Не удалось обновить саммари: $it" else "Саммари не готово: $it")
+                }
+                if (canSummarize) {
+                    state.summaryNotice?.let { ErrorNotice(it) }
+                    if (summaryBusy) {
+                        Text("Подготовка саммари по готовой расшифровке…", color = Palette.accent2,
+                            style = MaterialTheme.typography.bodySmall)
+                        IndeterminateProgress(Modifier.padding(top = 6.dp))
+                        LinkButton("Остановить подготовку") { vm.cancelSummary() }
+                    } else {
+                        SecondaryButton(
+                            if (hasAi) "Обновить саммари" else "Подготовить саммари",
+                            {
+                                if (hasAi) ai = true
+                                vm.prepareSummary(archived!!.id)
+                            },
+                            Modifier.fillMaxWidth(),
+                            icon = AppIcons.Sparkles,
+                        )
+                        Text(
+                            if (hasAi) "По сохранённой расшифровке — аудио не распознаётся заново."
+                            else "По готовой расшифровке — без повторного распознавания аудио.",
+                            color = Palette.muted, style = MaterialTheme.typography.bodySmall,
+                        )
+                    }
+                }
                 val paths = listOfNotNull(item.txtFile, item.aiFile, item.srtFile)
                 if (paths.isNotEmpty()) SectionCard(inset = 4.dp) {
                     var expanded by rememberSaveable(item.id) { mutableStateOf(false) }

@@ -38,6 +38,7 @@ import com.frozen12.transcriber.engine.SpeakerLabeler
 import com.frozen12.transcriber.engine.TinyAsrEngine
 import com.frozen12.transcriber.engine.TranscriberModel
 import com.frozen12.transcriber.engine.WhisperEngine
+import com.frozen12.transcriber.engine.summaryTextFromTranscript
 import com.frozen12.transcriber.export.ResultExporter
 import com.frozen12.transcriber.recorder.LocalRecording
 import com.frozen12.transcriber.recorder.LocalRecordings
@@ -150,6 +151,10 @@ data class UiState(
     val items: List<QueueItem> = emptyList(),
     /** Обработанные записи: хранятся до удаления, переживают перезапуск приложения. */
     val processed: List<ProcessedRecord> = emptyList(),
+    /** ID архивной записи, для которой сейчас готовится саммари по готовому тексту. */
+    val summaryBusyId: String? = null,
+    /** Пояснение, почему запуск саммари сейчас невозможен (настройки ИИ и т.п.). */
+    val summaryNotice: String? = null,
     val busy: Boolean = false,
     /** Этап обработки для нижней панели: «Подготовка модели», «Декодирование аудио», «Распознавание»… */
     val processingStage: String? = null,
@@ -224,6 +229,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private var whisperModel: TranscriberModel? = null
     private val nextId = AtomicLong(1)
     private var processJob: Job? = null
+    private var summaryJob: Job? = null
     private var downloadJob: Job? = null
     @Volatile private var stopNow = false
     @Volatile private var aiSignal: CancelSignal? = null
@@ -377,16 +383,16 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun openResult(id: Long, showAi: Boolean = false) {
-        _state.update { it.copy(resultItemId = id, resultProcessedId = null, resultShowAi = showAi) }
+        _state.update { it.copy(resultItemId = id, resultProcessedId = null, resultShowAi = showAi, summaryNotice = null) }
     }
 
     /** Открыть результат из постоянного архива «Обработанные записи». */
     fun openProcessedResult(id: String, showAi: Boolean = false) {
-        _state.update { it.copy(resultItemId = null, resultProcessedId = id, resultShowAi = showAi) }
+        _state.update { it.copy(resultItemId = null, resultProcessedId = id, resultShowAi = showAi, summaryNotice = null) }
     }
 
     fun closeResult() {
-        _state.update { it.copy(resultItemId = null, resultProcessedId = null, resultShowAi = false) }
+        _state.update { it.copy(resultItemId = null, resultProcessedId = null, resultShowAi = false, summaryNotice = null) }
     }
 
     // ---------- обработанные записи (постоянный архив) ----------
@@ -444,8 +450,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     /** Повторить обработку записи из архива (добавляет исходник в очередь и запускает его). */
     fun reprocessProcessed(id: String) {
         val st = _state.value
-        if (st.busy || st.downloading) {
-            _state.update { it.copy(status = "Дождитесь окончания обработки или остановите её") }
+        if (st.busy || st.downloading || st.summaryBusyId != null) {
+            _state.update { it.copy(status = "Дождитесь окончания обработки или подготовки саммари") }
             return
         }
         val rec = st.processed.firstOrNull { it.id == id } ?: return
@@ -481,6 +487,116 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
         _state.update { it.copy(tab = MainTab.FILES, filesSection = FilesSection.QUEUE, status = "Повторная обработка: ${rec.name}") }
         startProcessing()
+    }
+
+    /**
+     * Подготовить или обновить саммари только по сохранённой расшифровке.
+     * Аудио не декодируется и не распознаётся повторно; исходные TXT/SRT не меняются.
+     */
+    fun prepareSummary(processedId: String) {
+        val st = _state.value
+        val rec = st.processed.firstOrNull { it.id == processedId } ?: return
+        fun blocked(message: String) {
+            _state.update { it.copy(summaryNotice = message, status = message) }
+        }
+        val transcript = summaryTextFromTranscript(rec.resultText)
+        if (transcript.isBlank()) {
+            blocked("Нет готовой расшифровки: сначала распознайте запись.")
+            return
+        }
+        if (st.summaryBusyId != null) {
+            blocked("Саммари уже готовится. Дождитесь завершения.")
+            return
+        }
+        if (st.busy || st.downloading) {
+            blocked("Дождитесь окончания обработки аудио или остановите её.")
+            return
+        }
+        if (!st.aiEnabled) {
+            blocked("ИИ-саммари выключено. Включите его в «Настройки → ИИ-саммари».")
+            return
+        }
+        aiNotConfiguredReason(st)?.let { blocked(it); return }
+        val ctx = getApplication<Application>()
+        if (rec.isCall && !Calls.prefs(ctx).getBoolean("ai", false)) {
+            blocked("Отправка звонков в ИИ выключена. Включите «ИИ-саммари звонков» в настройках записи звонков.")
+            return
+        }
+        val cfg = aiConfig(st)
+        val signal = CancelSignal()
+        aiSignal = signal
+        _state.update { cur ->
+            cur.copy(
+                processed = cur.processed.map { if (it.id == rec.id) it.copy(aiError = null) else it },
+                summaryBusyId = rec.id,
+                summaryNotice = null,
+                status = "Подготовка саммари: ${rec.displayTitle()}",
+            )
+        }
+        summaryJob = viewModelScope.launch(Dispatchers.IO) {
+            var newTopic = rec.topic
+            var newAiText = rec.aiText
+            var newAiFile = rec.aiFile
+            var error: String? = null
+            try {
+                val res = AiSummary.summarizeWithTopic(cfg, transcript, signal = signal)
+                if (signal.cancelled) throw CancellationException("Остановлено пользователем")
+                val topic = res.topic?.trim()?.takeIf { it.isNotEmpty() }
+                val body = res.text.trim()
+                if (body.isEmpty()) throw RuntimeException("пустой ответ модели")
+                val stem = rec.name.substringBeforeLast('.', rec.name)
+                val fileBase = if (topic.isNullOrBlank()) stem else "$stem — $topic"
+                val saved = ResultExporter.saveToDownloads(ctx, "$fileBase.ai.txt", "text/plain",
+                    (if (!topic.isNullOrBlank()) "Тема: $topic\n\n" else "") + body + "\n")
+                newTopic = topic
+                newAiText = body
+                newAiFile = saved
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (signal.cancelled) throw CancellationException("Остановлено пользователем")
+                error = (e.message ?: "ошибка ИИ").take(240)
+            } finally {
+                if (aiSignal === signal) aiSignal = null
+            }
+            if (!isActive) return@launch
+            val latest = _state.value.processed.firstOrNull { it.id == rec.id }
+            if (latest == null) {
+                val created = newAiFile?.takeIf { it != rec.aiFile }
+                if (created != null) ResultExporter.deleteDownload(ctx, created.substringAfterLast('/'))
+                _state.update { it.copy(summaryBusyId = null, summaryNotice = "Запись удалена.") }
+                return@launch
+            }
+            val merged = if (error == null) latest.copy(
+                topic = newTopic, aiText = newAiText, aiFile = newAiFile, aiError = null,
+            ) else latest.copy(aiError = error)
+            val list = _state.value.processed.map { if (it.id == rec.id) merged else it }
+            saveProcessed(list)
+            val oldFile = latest.aiFile
+            _state.update { cur ->
+                cur.copy(
+                    processed = list,
+                    summaryBusyId = null,
+                    summaryNotice = null,
+                    status = if (error == null) "Саммари готово: ${merged.displayTitle()}" else "Ошибка саммари: $error",
+                )
+            }
+            if (error == null && oldFile != null && oldFile != newAiFile) {
+                ResultExporter.deleteDownload(ctx, oldFile.substringAfterLast('/'))
+            }
+            maybeAutoProcess()
+        }
+    }
+
+    /** Отменить только подготовку саммари. Расшифровка и исходное аудио не затрагиваются. */
+    fun cancelSummary() {
+        if (_state.value.summaryBusyId == null) return
+        summaryJob?.cancel()
+        summaryJob = null
+        aiSignal?.let { signal -> signal.cancel(); aiSignal = null }
+        _state.update {
+            it.copy(summaryBusyId = null, summaryNotice = "Подготовка саммари отменена.", status = "Подготовка саммари отменена")
+        }
     }
 
     fun setLiveTranscriptEnabled(v: Boolean) {
@@ -827,7 +943,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     @Synchronized
     private fun maybeAutoProcess() {
         val st = _state.value
-        if (st.busy || st.downloading || st.recorder.active || st.recorder.starting) return
+        if (st.busy || st.downloading || st.summaryBusyId != null || st.recorder.active || st.recorder.starting) return
         if (pendingCalls.isNotEmpty()) {
             val ids = st.items.filter { it.id in pendingCalls && it.status == ItemStatus.PENDING }.map { it.id }
             pendingCalls.clear()
@@ -1453,7 +1569,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     /** Повторить обработку файла (например, с другой моделью распознавания или настройками ИИ). */
     fun reprocessItem(id: Long) {
         val st = _state.value
-        if (st.busy || st.downloading) {
+        if (st.busy || st.downloading || st.summaryBusyId != null) {
             _state.update { it.copy(status = "Дождитесь окончания обработки или остановите её") }
             return
         }
@@ -1486,6 +1602,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     fun startProcessing() {
         val st = _state.value
+        if (st.summaryBusyId != null) {
+            _state.update { it.copy(status = "Дождитесь окончания подготовки саммари") }
+            return
+        }
         if (st.busy || st.downloading) {
             _state.update { it.copy(status = "Обработка уже идёт — остановите её или дождитесь завершения") }
             return
@@ -1729,6 +1849,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     override fun onCleared() {
         super.onCleared()
         processJob?.cancel()
+        summaryJob?.cancel()
         watchForegroundJob?.cancel()
         synchronized(watchScanLock) {
             watchScanRequested = false

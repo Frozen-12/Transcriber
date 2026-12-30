@@ -385,7 +385,7 @@ private fun RecordingCard(vm: AppViewModel, state: UiState, rec: LocalRecording,
         }
         ArchivedDetails(archived, rec.isCall)
         PlaybackProgress(current, player, archived?.durationSec ?: linked?.durationSec ?: rec.durationSec)
-        ProcessedLinks(vm, archived)
+        ProcessedLinks(vm, state, archived)
     }
 }
 
@@ -442,7 +442,7 @@ private fun WatchedRecordingCard(vm: AppViewModel, state: UiState, rec: WatchedF
         }
         ArchivedDetails(archived)
         PlaybackProgress(current, player, archived?.durationSec ?: linked?.durationSec)
-        ProcessedLinks(vm, archived)
+        ProcessedLinks(vm, state, archived)
     }
 }
 
@@ -490,10 +490,16 @@ private fun PlaybackProgress(current: Boolean, player: RecordingPlayer.PlayerSta
 }
 
 @Composable
-private fun ProcessedLinks(vm: AppViewModel, archived: ProcessedRecord?) {
+private fun ProcessedLinks(vm: AppViewModel, state: UiState, archived: ProcessedRecord?) {
     if (archived == null) return
+    val summaryBusy = state.summaryBusyId == archived.id
     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         LinkButton("Открыть текст") { vm.openProcessedResult(archived.id) }
         if (archived.hasAi()) LinkButton("Саммари") { vm.openProcessedResult(archived.id, showAi = true) }
+        if (summaryBusy) Text("Подготовка саммари…", Modifier.padding(horizontal = 8.dp, vertical = 12.dp),
+            color = Palette.accent2, style = MaterialTheme.typography.bodySmall)
+        else if (!archived.hasAi() && !archived.resultText.isNullOrBlank()) LinkButton("Подготовить саммари") {
+            vm.prepareSummary(archived.id)
+        }
     }
 }

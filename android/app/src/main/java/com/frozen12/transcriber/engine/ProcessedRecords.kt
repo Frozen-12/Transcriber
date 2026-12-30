@@ -48,6 +48,14 @@ data class ProcessedRecord(
 private val topicPrefixRe = Regex("^[*#>_`\\s]*тема(?:\\s+встречи)?[*_`\\s]*[:\\-—]", RegexOption.IGNORE_CASE)
 private val lineDecorationRe = Regex("^[#*_`>•\\-]+\\s*", RegexOption.MULTILINE)
 private val spacesRe = Regex("\\s+")
+private val timestampPrefixRe = Regex(
+    "^\\[(?:\\d+:)?\\d{1,2}:\\d{2}(?:\\s*[–—-]\\s*(?:\\d+:)?\\d{1,2}:\\d{2})?\\]\\s*",
+    RegexOption.MULTILINE,
+)
+
+/** Текст расшифровки для саммари: без временных меток, но с разметкой участников. */
+internal fun summaryTextFromTranscript(raw: String?): String =
+    raw.orEmpty().replace(timestampPrefixRe, "").trim()
 
 /** Убирает строку «Тема: …», служебные маркеры и лишние пробелы, обрезает по границе слова. */
 internal fun excerptFrom(raw: String, maxLen: Int = 180): String {
