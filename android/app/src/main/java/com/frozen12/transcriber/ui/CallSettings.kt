@@ -86,7 +86,10 @@ internal fun CallSettings(state: UiState) {
             !authorized -> PrimaryButton("Разрешить в Shizuku", {
                 runCatching { Shizuku.requestPermission(101) }.onFailure { checkConnection() }
             }, Modifier.fillMaxWidth())
-            else -> PrimaryButton("Включить режим", { confirm = true }, Modifier.fillMaxWidth(), icon = AppIcons.Phone)
+            else -> PrimaryButton(
+                if (calls.message.isNotBlank()) "Повторить подключение" else "Включить режим",
+                { confirm = true }, Modifier.fillMaxWidth(), icon = AppIcons.Phone,
+            )
         }
         if (problem.isNotEmpty() && authorized) LinkButton("Настройки Android") {
             ctx.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, "package:${ctx.packageName}".toUri()))
@@ -130,7 +133,7 @@ internal fun CallSettings(state: UiState) {
         }
     }
     Text("Экспериментальная функция для сотовых звонков. Проверьте оба голоса на коротком разговоре. " +
-        "Записи хранятся в «Моих записях». После перезагрузки снова запустите Shizuku и включите режим.",
+        "Записи хранятся в «Моих записях». После перезагрузки телефона снова запустите Shizuku и включите режим.",
         color = Palette.muted, style = MaterialTheme.typography.bodySmall)
     if (confirm) AlertDialog(
         onDismissRequest = { confirm = false },

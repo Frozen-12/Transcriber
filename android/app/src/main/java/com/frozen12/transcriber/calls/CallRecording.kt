@@ -9,6 +9,14 @@ enum class CallMode(val label: String) {
     MANUAL("Вручную"), ALL("Все звонки"), INCOMING("Входящие"), OUTGOING("Исходящие")
 }
 
+/** Shizuku starts a UserService slowly on some OEM builds; never cancel a live attempt too early. */
+object CallConnection {
+    const val MAX_ATTEMPTS = 3
+    const val TIMEOUT_MS = 20_000L
+    fun canRetry(completedRetries: Int) = completedRetries + 1 < MAX_ATTEMPTS
+    fun retryDelayMs(nextRetry: Int) = 2_500L * nextRetry.coerceAtLeast(1)
+}
+
 /** OFFHOOK includes outgoing dialling. Ignore repeat callbacks and call waiting. */
 class CallGate(private val mode: CallMode) {
     var active = false

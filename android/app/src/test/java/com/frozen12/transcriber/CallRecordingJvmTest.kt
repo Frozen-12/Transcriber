@@ -1,6 +1,7 @@
 package com.frozen12.transcriber
 
 import com.frozen12.transcriber.audio.WavParser
+import com.frozen12.transcriber.calls.CallConnection
 import com.frozen12.transcriber.calls.CallGate
 import com.frozen12.transcriber.calls.CallMode
 import com.frozen12.transcriber.calls.CallPcm
@@ -41,6 +42,15 @@ class CallRecordingJvmTest {
         assertFalse(gate.offHook())
         assertTrue(gate.active)
         assertFalse(gate.incoming)
+    }
+
+    @Test fun shizukuConnectionRetriesAreBoundedAndNeverCancelTooEarly() {
+        assertTrue(CallConnection.TIMEOUT_MS >= 15_000L)
+        assertTrue(CallConnection.canRetry(0))
+        assertTrue(CallConnection.canRetry(CallConnection.MAX_ATTEMPTS - 2))
+        assertFalse(CallConnection.canRetry(CallConnection.MAX_ATTEMPTS - 1))
+        assertTrue(CallConnection.retryDelayMs(2) > CallConnection.retryDelayMs(1))
+        assertTrue(CallConnection.retryDelayMs(1) > 0)
     }
 
     @Test fun alreadyActiveCallHasUnknownDirection() {

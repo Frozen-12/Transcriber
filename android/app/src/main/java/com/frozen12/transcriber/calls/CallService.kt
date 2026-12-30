@@ -37,9 +37,11 @@ data class CallState(
     val inCall: Boolean = false,
     val recording: Boolean = false,
     val message: String = "",
+    val waitingForShizuku: Boolean = false,
 ) {
     val title get() = when {
         !enabled -> "Запись звонков выключена"
+        !connected && waitingForShizuku -> "Ожидание Shizuku"
         !connected -> "Подключение к Shizuku…"
         recording -> "Идёт запись звонка"
         inCall -> "Разговор без записи"
@@ -65,12 +67,15 @@ object Calls {
         available() && Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED
     }.getOrDefault(false)
 
-    fun allowed(ctx: Context): Boolean {
+    /** Разрешения Android, без проверки текущего состояния Shizuku. */
+    fun localAllowed(ctx: Context): Boolean {
         val nm = ctx.getSystemService(NotificationManager::class.java)
         return nm.areNotificationsEnabled() && nm.getNotificationChannel(CHANNEL)?.importance != NotificationManager.IMPORTANCE_NONE &&
             ctx.checkSelfPermission(Manifest.permission.READ_PHONE_STATE) == PackageManager.PERMISSION_GRANTED &&
-            ctx.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED && authorized()
+            ctx.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
     }
+
+    fun allowed(ctx: Context): Boolean = localAllowed(ctx) && authorized()
 
     fun send(ctx: Context, action: String) {
         val intent = Intent(ctx, CallService::class.java).setAction(action)
@@ -93,10 +98,18 @@ class CallService : Service(), ServiceConnection {
     private var bound = false
     private var remote: ICallAudio? = null
     private var capture: Job? = null
+    private var connectJob: Job? = null
+    private var monitorJob: Job? = null
+    private var retryCount = 0
+    private var waitingForBinder = false
+    private var listening = false
     private var shuttingDown = false
     private var message = ""
     private var startedAt = 0L
-    private val died = Shizuku.OnBinderDeadListener { shutdown("Shizuku остановлен. Подключитесь снова.") }
+    private val died = Shizuku.OnBinderDeadListener {
+        onShizukuLost("Shizuku остановлен. Подключение восстановится автоматически.")
+    }
+    private val received = Shizuku.OnBinderReceivedListener { onShizukuBack() }
     private val listener = object : PhoneStateListener() {
         override fun onCallStateChanged(state: Int, number: String?) {
             if (shuttingDown || remote == null) return
@@ -115,61 +128,176 @@ class CallService : Service(), ServiceConnection {
         }
     }
 
+    override fun onCreate() {
+        super.onCreate()
+        Shizuku.addBinderDeadListener(died)
+        Shizuku.addBinderReceivedListenerSticky(received)
+    }
+
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when {
-            intent?.action == Calls.ENABLE && !bound -> {
+            intent?.action == Calls.ENABLE && !bound && !waitingForBinder -> {
                 nm.createNotificationChannel(NotificationChannel(Calls.CHANNEL, "Запись звонков", NotificationManager.IMPORTANCE_LOW))
                 startForeground(1002, notification(CallState(enabled = true)))
-                if (!Calls.allowed(this)) {
-                    shutdown("Проверьте доступ к телефону, микрофону, уведомлениям и Shizuku.")
+                if (!Calls.localAllowed(this)) {
+                    shutdown("Проверьте доступ к телефону, микрофону и уведомлениям.")
                     return START_NOT_STICKY
                 }
+                startMonitor()
                 show()
-                Shizuku.addBinderDeadListener(died)
-                try {
-                    Shizuku.bindUserService(args, this)
-                    bound = true
-                    scope.launch {
-                        delay(12000)
-                        if (remote == null) shutdown("Shizuku не запустил сервис записи. Повторите подключение.")
-                        while (isActive && !shuttingDown) {
-                            delay(30000)
-                            if (!Calls.allowed(this@CallService)) {
-                                shutdown("Доступ отозван. Проверьте разрешения и Shizuku.")
-                                break
-                            }
-                        }
-                    }
-                } catch (_: Exception) {
-                    shutdown("Не удалось подключиться к Shizuku.")
-                }
+                if (Calls.authorized()) connect() else waitForShizuku("Запустите Shizuku и предоставьте доступ диктофону.")
             }
-            !bound || intent?.action == Calls.DISABLE -> shutdown("")
+            intent?.action == Calls.DISABLE -> shutdown("")
+            !bound && !waitingForBinder -> shutdown("")
             intent?.action == Calls.STOP -> capture?.cancel()
             intent?.action == Calls.RECORD -> record()
         }
         return START_NOT_STICKY
     }
 
+    private fun connect() {
+        if (shuttingDown || bound) return
+        if (!Calls.authorized()) {
+            waitForShizuku("Shizuku недоступен. Подключение восстановится автоматически.")
+            return
+        }
+        waitingForBinder = false
+        bound = true
+        message = if (retryCount == 0) "Запуск службы записи…" else "Подключение… попытка ${retryCount + 1} из ${CallConnection.MAX_ATTEMPTS}"
+        show()
+        try {
+            Shizuku.bindUserService(args, this)
+        } catch (_: Exception) {
+            bound = false
+            retryOrFail("Не удалось запустить службу Shizuku")
+            return
+        }
+        connectJob?.cancel()
+        connectJob = scope.launch {
+            delay(CallConnection.TIMEOUT_MS)
+            if (!shuttingDown && bound && remote == null) {
+                dropBinding(remove = true)
+                retryOrFail("Shizuku не запустил службу записи")
+            }
+        }
+    }
+
+    private fun retryOrFail(reason: String) {
+        if (shuttingDown) return
+        if (!CallConnection.canRetry(retryCount)) {
+            shutdown("$reason. Проверьте Shizuku и повторите подключение.")
+            return
+        }
+        retryCount++
+        message = "$reason. Повторная попытка ${retryCount + 1} из ${CallConnection.MAX_ATTEMPTS}…"
+        show()
+        connectJob?.cancel()
+        connectJob = scope.launch {
+            delay(CallConnection.retryDelayMs(retryCount))
+            if (shuttingDown) return@launch
+            if (Calls.authorized()) connect() else waitForShizuku("Shizuku недоступен. Подключение восстановится автоматически.")
+        }
+    }
+
+    private fun dropBinding(remove: Boolean) {
+        connectJob?.cancel()
+        connectJob = null
+        remote = null
+        val wasBound = bound
+        bound = false
+        if (wasBound) runCatching { Shizuku.unbindUserService(args, this, remove) }
+    }
+
+    private fun waitForShizuku(reason: String) {
+        dropBinding(remove = false)
+        waitingForBinder = true
+        retryCount = 0
+        message = reason
+        show()
+    }
+
+    private fun onShizukuLost(reason: String) {
+        if (shuttingDown) return
+        capture?.cancel()
+        waitingForBinder = true
+        retryCount = 0
+        dropBinding(remove = false)
+        message = reason
+        show()
+    }
+
+    private fun onShizukuBack() {
+        if (shuttingDown || !waitingForBinder) return
+        if (!Calls.localAllowed(this)) {
+            shutdown("Проверьте доступ к телефону, микрофону и уведомлениям.")
+            return
+        }
+        if (!Calls.authorized()) {
+            message = "Shizuku запущен. Предоставьте доступ диктофону."
+            show()
+            return
+        }
+        waitingForBinder = false
+        retryCount = 0
+        connect()
+    }
+
+    private fun startMonitor() {
+        if (monitorJob?.isActive == true) return
+        monitorJob = scope.launch {
+            while (isActive && !shuttingDown) {
+                delay(if (waitingForBinder) 5_000 else 30_000)
+                if (!Calls.localAllowed(this@CallService)) {
+                    shutdown("Доступ отозван. Проверьте разрешения.")
+                    break
+                }
+                if (waitingForBinder) {
+                    if (Shizuku.pingBinder()) onShizukuBack()
+                } else if (!Shizuku.pingBinder()) {
+                    onShizukuLost("Shizuku остановлен. Подключение восстановится автоматически.")
+                } else if (!Calls.authorized()) {
+                    shutdown("Доступ к Shizuku отозван. Проверьте разрешения и Shizuku.")
+                    break
+                }
+            }
+        }
+    }
+
     override fun onServiceConnected(name: ComponentName, service: IBinder) {
         if (shuttingDown || !bound) return
         remote = ICallAudio.Stub.asInterface(service)
+        connectJob?.cancel()
+        connectJob = null
+        retryCount = 0
+        message = ""
         try {
-            phone.listen(listener, PhoneStateListener.LISTEN_CALL_STATE)
+            if (!listening) {
+                phone.listen(listener, PhoneStateListener.LISTEN_CALL_STATE)
+                listening = true
+            }
             show()
         } catch (_: Exception) {
             shutdown("Android не разрешил отслеживать состояние звонка.")
         }
     }
 
-    override fun onServiceDisconnected(name: ComponentName) = shutdown("Потеряно соединение с Shizuku.")
+    override fun onServiceDisconnected(name: ComponentName) {
+        if (shuttingDown || !bound) return
+        capture?.cancel()
+        dropBinding(remove = true)
+        retryOrFail("Связь со службой Shizuku потеряна")
+    }
 
     private fun record() {
         val source = remote ?: return
         if (!gate.active || capture != null || shuttingDown) return
-        if (!Calls.allowed(this)) return shutdown("Проверьте разрешения и Shizuku.")
+        if (!Calls.localAllowed(this)) return shutdown("Проверьте разрешения и Shizuku.")
+        if (!Calls.authorized()) {
+            if (Shizuku.pingBinder()) shutdown("Доступ к Shizuku отозван.") else onShizukuLost("Shizuku остановлен. Подключение восстановится автоматически.")
+            return
+        }
         val mic = RecorderController.state.value
         if (mic.active || mic.starting) {
             message = "Сначала остановите диктофон."
@@ -198,7 +326,7 @@ class CallService : Service(), ServiceConnection {
                         while (isActive) {
                             if (SystemClock.elapsedRealtime() - lastPermissionCheck >= 3000) {
                                 lastPermissionCheck = SystemClock.elapsedRealtime()
-                                if (!Calls.allowed(this@CallService)) {
+                                if (!Calls.localAllowed(this@CallService) || (Shizuku.pingBinder() && !Calls.authorized())) {
                                     withContext(Dispatchers.Main) { shutdown("Доступ к записи звонков отозван.") }
                                     break
                                 }
@@ -214,7 +342,7 @@ class CallService : Service(), ServiceConnection {
                             }
                         }
                     } catch (_: CancellationException) {
-                        // Hang-up or explicit stop: finalize the WAV even when cancelled.
+                        // Hang-up, Shizuku restart or explicit stop: finalize the WAV even when cancelled.
                     } catch (_: Exception) {
                         interrupted = true
                     }
@@ -240,7 +368,7 @@ class CallService : Service(), ServiceConnection {
         job.invokeOnCompletion {
             scope.launch {
                 capture = null
-                message = result
+                if (!waitingForBinder && remote != null) message = result
                 show()
             }
         }
@@ -250,7 +378,10 @@ class CallService : Service(), ServiceConnection {
 
     private fun show() {
         if (shuttingDown) return
-        val state = CallState(true, remote != null, gate.active, capture != null, message)
+        val state = CallState(
+            enabled = true, connected = remote != null, inCall = gate.active,
+            recording = capture != null, message = message, waitingForShizuku = waitingForBinder,
+        )
         Calls.current.value = state
         nm.notify(1002, notification(state))
     }
@@ -266,7 +397,7 @@ class CallService : Service(), ServiceConnection {
             .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
         if (st.recording) builder.setWhen(startedAt).setUsesChronometer(true)
             .addAction(0, "Остановить", action(Calls.STOP))
-        else if (st.inCall) builder.addAction(0, "Записать", action(Calls.RECORD))
+        else if (st.inCall && st.connected) builder.addAction(0, "Записать", action(Calls.RECORD))
         return builder.addAction(0, "Выключить режим", action(Calls.DISABLE)).build()
     }
 
@@ -282,8 +413,10 @@ class CallService : Service(), ServiceConnection {
         if (!shuttingDown) Calls.current.value = CallState()
         shuttingDown = true
         scope.cancel()
-        runCatching { phone.listen(listener, PhoneStateListener.LISTEN_NONE) }
+        if (listening) runCatching { phone.listen(listener, PhoneStateListener.LISTEN_NONE) }
+        listening = false
         Shizuku.removeBinderDeadListener(died)
+        Shizuku.removeBinderReceivedListener(received)
         if (bound) runCatching { Shizuku.unbindUserService(args, this, true) }
         bound = false
         super.onDestroy()
