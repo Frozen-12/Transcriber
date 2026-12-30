@@ -14,12 +14,15 @@ class DenoiseBenchmark {
         .readLines().filter { '=' in it }.associate { it.substringBefore('=') to it.substringAfter('=') }
 
     private fun evaluate(engine: String, transcribe: (ShortArray, String) -> String) {
-        File(dir, "$engine.tsv").bufferedWriter().use { out ->
+        val aospOnly = java.lang.Boolean.getBoolean("denoise.aospOnly")
+        val modes = if (aospOnly) listOf("aosp") else listOf("raw", "gtcrn", "dpdfnet2")
+        val output = if (aospOnly) "$engine-aosp.tsv" else "$engine.tsv"
+        File(dir, output).bufferedWriter().use { out ->
             out.appendLine("id\tfilter\ttext")
             for (row in File(dir, "input.tsv").readLines().drop(1)) {
                 val fields = row.split('\t')
                 val id = fields[0]
-                for (filter in listOf("raw", "gtcrn", "dpdfnet2")) {
+                for (filter in modes) {
                     val bytes = File(dir, "$id-$filter.pcm").readBytes()
                     require(bytes.size == 2 * fields[7].toInt())
                     val samples = ShortArray(bytes.size / 2)

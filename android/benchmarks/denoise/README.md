@@ -1,6 +1,7 @@
 # Сравнение шумоподавления перед распознаванием
 
 Отдельный эксперимент для Android 1.9.0. [Результаты и рекомендации](results.md).
+Отдельно проверен [программный фильтр Android 15 (AOSP) на тех же файлах](aosp-results.md).
 Скрипты запускаются вручную; в APK не входят ни тестовые данные, ни модели очистки.
 
 ## Повторить на Windows
@@ -94,6 +95,51 @@ javac --release 11 -cp "classes.jar;$jar" -d . "$bench/DeviceCheck.java"
 
 Сравните полученные файлы с `cases/006-{gtcrn,dpdfnet2}.pcm` как знаковые 16-битные
 целые little-endian. RTF — время обработки, делённое на длительность звука, без загрузки модели.
+
+## Дополнительный прогон AOSP Noise Suppression
+
+Сначала выполните основной эксперимент. Контрольные гипотезы `raw` берутся из его
+`giga.tsv` и `tiny.tsv`. В каталоге `$data/cases` должны оставаться те же входные PCM.
+Нужны NDK, 7-Zip, тестовый эмулятор с Android 15 x86_64 и образ SDK
+`system-images;android-35;default;x86_64` ревизии 2. Тест использует отдельную копию
+`libaudiopreprocessing.so` из образа SDK. Сам образ и настройки Android не меняются.
+Сборка приложения не использует этот код или извлечённую библиотеку.
+
+```powershell
+Set-Location $data
+$sdk = "$env:LOCALAPPDATA/Android/Sdk"
+$ndk = "$sdk/ndk/29.0.14206865/toolchains/llvm/prebuilt/windows-x86_64/bin"
+$adb = "$sdk/platform-tools/adb.exe"
+$dst = "/data/local/tmp/transcriber_aosp_190"
+7z e "$sdk/system-images/android-35/default/x86_64/vendor.img" 'lib64\soundfx\libaudiopreprocessing.so'
+if ((Get-FileHash libaudiopreprocessing.so).Hash -ne '454B726A3CCEE8CCDD5A19D1ED7ED3E6F1B030CF5E6CE9785DA9CACC5A1DACD6') {
+    throw "Проверьте версию образа SDK"
+}
+& "$ndk/x86_64-linux-android35-clang.cmd" -Wall -Wextra -Werror -O2 "$bench/aosp_ns.c" -ldl -o aosp_ns
+& $py "$bench/aosp.py" pack full.in
+& $adb -s emulator-5554 shell mkdir $dst
+& $adb -s emulator-5554 push aosp_ns libaudiopreprocessing.so full.in "$dst/"
+& $adb -s emulator-5554 shell chmod 700 "$dst/aosp_ns"
+& $adb -s emulator-5554 shell "$dst/aosp_ns" "$dst/libaudiopreprocessing.so" "$dst/full.in" "$dst/full.out"
+& $adb -s emulator-5554 pull "$dst/full.out" .
+& $py "$bench/aosp.py" unpack full.out
+Set-Location $android
+.\gradlew.bat -I benchmarks/denoise/bench.gradle :app:testDebugUnitTest --tests '*DenoiseBenchmark' `
+  "-Dtranscriber.test.data=$models" "-Ddenoise.dir=$($data.FullName)/cases" `
+  "-Ddenoise.aospOnly=true" --rerun --console=plain
+Set-Location $data
+& $py "$bench/score.py" --aosp
+```
+
+Для каждой записи создаётся отдельный экземпляр эффекта через API библиотеки AOSP.
+`aosp_ns.c` проверяет тип, UUID и статусы команд, подаёт по 160 отсчётов (10 мс) и
+добавляет нулевой блок в конце. `aosp.py` удаляет задержку 96 отсчётов, проверяет
+размер и отклоняет пустые или идентичные входу результаты. Выходные файлы:
+`cases/{giga,tiny}-aosp.tsv` и `cases/aosp-{summary,errors,acoustics}.csv`.
+В `aosp-acoustics.csv` дополнительно измерены изменения уровня сигнала в дБ
+на самых тихих 10% и самых громких 25% неперекрывающихся окон по 20 мс.
+Окна выбираются по речи до наложения шума. Сравнивается средняя мощность на этих
+же окнах в смеси с фильтром и без него, затем берётся медиана изменений по записям.
 
 ## Материалы
 
