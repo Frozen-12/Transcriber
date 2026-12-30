@@ -1,0 +1,11 @@
+// Opt in via -I benchmarks/denoise/bench.gradle. No change to the APK or ordinary tests.
+gradle.beforeProject { p ->
+    if (p.path == ':app') {
+        p.pluginManager.withPlugin('com.android.application') {
+            p.android.sourceSets.test.kotlin.srcDir(p.rootProject.file('benchmarks/denoise/src'))
+            p.tasks.withType(Test).configureEach {
+                systemProperty 'denoise.dir', System.getProperty('denoise.dir', '')
+            }
+        }
+    }
+}

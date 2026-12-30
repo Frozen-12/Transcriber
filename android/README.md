@@ -172,6 +172,10 @@ $env:ANDROID_HOME = "$env:LOCALAPPDATA\Android\Sdk"   # или local.properties:
 
 ## Тесты на обычной JVM
 
+Отдельное [сравнение GTCRN и DPDFNet2](benchmarks/denoise/results.md) проверяет, как
+очистка от шума влияет на точность GigaAM-v4 и живой расшифровки TinyASR.
+Этот эксперимент не входит в стандартную сборку и не меняет запись в приложении.
+
 Ядро распознавания, запись WAV и клиент ИИ-саммари не зависят от Android API, поэтому
 проверяются юнит-тестами на JVM: GigaAM — через десктопный `onnxruntime`, TinyASR —
 через Windows-DLL `vendor/tinyasr/tinyasr_dll.dll` (тот же C API v9, что и в `libtinyasr.so`).
