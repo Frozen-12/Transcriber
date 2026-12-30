@@ -42,7 +42,9 @@ import com.frozen12.transcriber.engine.Formats
 import com.frozen12.transcriber.engine.ProcessedRecord
 import com.frozen12.transcriber.engine.TranscriberModel
 import com.frozen12.transcriber.export.ResultExporter
+import com.frozen12.transcriber.monitor.WatchedFile
 import com.frozen12.transcriber.recorder.LocalRecording
+import com.frozen12.transcriber.recorder.RecordingPlayer
 import com.frozen12.transcriber.recorder.LocalRecordings
 import com.frozen12.transcriber.recorder.RecorderController
 import com.frozen12.transcriber.recorder.RecorderService
@@ -53,7 +55,7 @@ import java.time.format.DateTimeFormatter
 import java.util.Locale
 
 @Composable
-fun RecorderScreen(vm: AppViewModel, state: UiState, modifier: Modifier = Modifier) {
+fun RecorderScreen(vm: AppViewModel, state: UiState, modifier: Modifier = Modifier, onOpenWatchFolders: () -> Unit = {}) {
     val ctx = LocalContext.current
     val rec = state.recorder
     var rename by remember { mutableStateOf<LocalRecording?>(null) }
@@ -78,6 +80,14 @@ fun RecorderScreen(vm: AppViewModel, state: UiState, modifier: Modifier = Modifi
     }
     val linked = remember(state.items) { state.items.associateBy { it.uri } }
     val archived = remember(state.processed) { state.processed.associateBy { it.sourceKey } }
+    val entries = remember(state.recordings, state.watchedFiles) {
+        (state.recordings.map { MyRecordingEntry.Local(it) } + state.watchedFiles.map { MyRecordingEntry.Watched(it) })
+            .sortedWith(compareByDescending<MyRecordingEntry> { if (it.timestamp > 0) it.timestamp else Long.MIN_VALUE }
+                .thenBy { it.key })
+    }
+    val totalBytes = remember(state.recordings, state.watchedFiles) {
+        state.recordings.sumOf { it.sizeBytes } + state.watchedFiles.sumOf { it.sizeBytes.coerceAtLeast(0) }
+    }
     LazyColumn(modifier, contentPadding = PaddingValues(horizontal = 20.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)) {
         item {
@@ -118,27 +128,44 @@ fun RecorderScreen(vm: AppViewModel, state: UiState, modifier: Modifier = Modifi
         item {
             Row(Modifier.fillMaxWidth().padding(top = 16.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                 SectionLabel("Мои записи", Modifier.weight(1f))
-                if (state.recordings.isNotEmpty()) {
-                    Text("${state.recordings.size}  ·  %.1f МБ".format(state.recordings.sumOf { it.sizeBytes } / 1e6),
+                if (entries.isNotEmpty()) {
+                    Text("${entries.size}  ·  %.1f МБ".format(totalBytes / 1e6),
                         style = MaterialTheme.typography.bodySmall, color = Palette.muted)
                 }
             }
         }
-        if (state.recordings.isEmpty()) {
+        if (entries.isEmpty()) {
             item {
                 SectionCard {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         IconTile(AppIcons.Library, Palette.accent2)
-                        Text("После остановки запись появится здесь.", Modifier.padding(start = 12.dp),
-                            color = Palette.muted, style = MaterialTheme.typography.bodyMedium)
+                        Column(Modifier.padding(start = 12.dp)) {
+                            Text(
+                                if (state.watchedFolders.isEmpty()) "После остановки запись появится здесь. Можно также показывать файлы из выбранных папок."
+                                else "Записей пока нет. Положите аудио или видео в отслеживаемую папку или начните запись.",
+                                color = Palette.muted, style = MaterialTheme.typography.bodyMedium,
+                            )
+                            LinkButton(if (state.watchedFolders.isEmpty()) "Выбрать папки" else "Настроить папки",
+                                onClick = onOpenWatchFolders)
+                        }
                     }
                 }
             }
         }
-        items(state.recordings, key = { it.file.absolutePath }) { recording ->
-            val fileUri = Uri.fromFile(recording.file).toString()
-            RecordingCard(vm, state, recording, linked[Uri.fromFile(recording.file)], archived[fileUri],
-                onRename = { rename = recording }, onDelete = { delete = recording })
+        items(entries, key = { it.key }) { entry ->
+            when (entry) {
+                is MyRecordingEntry.Local -> {
+                    val recording = entry.rec
+                    val fileUri = Uri.fromFile(recording.file)
+                    RecordingCard(vm, state, recording, linked[fileUri], archived[fileUri.toString()],
+                        onRename = { rename = recording }, onDelete = { delete = recording })
+                }
+                is MyRecordingEntry.Watched -> {
+                    val rec = entry.rec
+                    val uri = remember(rec.uri) { Uri.parse(rec.uri) }
+                    WatchedRecordingCard(vm, state, rec, linked[uri], archived[rec.uri])
+                }
+            }
         }
     }
     if (language) LanguageSheet(vm, state) { language = false }
@@ -277,6 +304,11 @@ private fun ActiveRecording(vm: AppViewModel, state: UiState, modifier: Modifier
     }
 }
 
+private sealed class MyRecordingEntry(val timestamp: Long, val key: String) {
+    class Local(val rec: LocalRecording) : MyRecordingEntry(rec.modifiedMs, "local:${rec.file.absolutePath}")
+    class Watched(val rec: WatchedFile) : MyRecordingEntry(rec.modifiedMs, "watch:${rec.uri}")
+}
+
 private val stamp = DateTimeFormatter.ofPattern("'Запись' yyyy-MM-dd HH-mm-ss'.wav'", Locale.ROOT)
 private val shortDate = DateTimeFormatter.ofPattern("d MMM yyyy", Locale.forLanguageTag("ru"))
 private val time = DateTimeFormatter.ofPattern("HH:mm:ss")
@@ -325,36 +357,112 @@ private fun RecordingCard(vm: AppViewModel, state: UiState, rec: LocalRecording,
                 add(MenuAction("Удалить", AppIcons.Trash, true, onDelete))
             })
         }
-        if (archived != null) {
-            Spacer(Modifier.height(10.dp))
-            Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(Palette.panel2)
-                .padding(horizontal = 12.dp, vertical = 10.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(AppIcons.Sparkles, null, tint = Palette.yellow, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text(archived.topic?.takeIf { it.isNotBlank() } ?: "Встреча обработана",
-                        color = Palette.fg, style = MaterialTheme.typography.titleSmall)
-                }
-                val brief = remember(archived.id, archived.aiText, archived.resultText) { archived.meetingSummary() }
-                if (brief.isNotBlank()) {
-                    Spacer(Modifier.height(4.dp))
-                    Text(brief, color = Palette.muted, style = MaterialTheme.typography.bodySmall,
-                        maxLines = 3, overflow = TextOverflow.Ellipsis)
-                }
+        ArchivedDetails(archived)
+        PlaybackProgress(current, player, archived?.durationSec ?: linked?.durationSec ?: rec.durationSec)
+        ProcessedLinks(vm, archived)
+    }
+}
+
+@Composable
+private fun WatchedRecordingCard(vm: AppViewModel, state: UiState, rec: WatchedFile, linked: QueueItem?,
+    archived: ProcessedRecord?) {
+    val ctx = LocalContext.current
+    val player = state.player
+    val current = player.path == rec.uri
+    val playing = current && player.playing
+    val title = archived?.topic?.takeIf { it.isNotBlank() }
+        ?: rec.name.substringBeforeLast('.', rec.name).trim().ifBlank { rec.name }
+    val active = linked != null && linked.status != ItemStatus.DONE
+    val date = if (rec.modifiedMs > 0) {
+        Instant.ofEpochMilli(rec.modifiedMs).atZone(ZoneId.systemDefault()).toLocalDateTime().format(shortDate)
+    } else null
+    val meta = buildList {
+        (archived?.durationSec ?: linked?.durationSec)?.let { add(Formats.fmtDur(it)) }
+        add(rec.folderName)
+        date?.let { add(it) }
+        formatWatchedSize(rec.sizeBytes)?.let { add(it) }
+    }.joinToString("  ·  ")
+    SectionCard(inset = 12.dp) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            FilledIconButton(onClick = { vm.togglePlayWatched(rec) }, modifier = Modifier.size(48.dp),
+                colors = IconButtonDefaults.filledIconButtonColors(
+                    containerColor = if (playing) Palette.accent else Palette.panel3,
+                    contentColor = if (playing) Palette.onAccent else Palette.accent2)) {
+                Icon(if (playing) AppIcons.Pause else AppIcons.Play,
+                    if (playing) "Пауза: $title" else "Слушать: $title", Modifier.size(26.dp))
             }
-        }
-        if (current) {
-            val duration = player.durationMs.takeIf { it > 0 } ?: (rec.durationSec * 1000).toInt()
-            Spacer(Modifier.height(12.dp))
-            InlineProgress(player.positionMs.toFloat() / duration.coerceAtLeast(1))
-            Text("${Formats.fmtDur(player.positionMs / 1000.0)} / ${Formats.fmtDur(duration / 1000.0)}",
-                color = Palette.muted, style = MaterialTheme.typography.bodySmall)
-        }
-        if (archived != null) {
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                LinkButton("Открыть текст") { vm.openProcessedResult(archived.id) }
-                if (archived.hasAi()) LinkButton("Саммари") { vm.openProcessedResult(archived.id, showAi = true) }
+            Column(Modifier.weight(1f).padding(start = 12.dp)
+                .then(if (archived != null) Modifier.clickable(role = Role.Button, onClickLabel = "Открыть текст") {
+                    vm.openProcessedResult(archived.id)
+                } else Modifier)) {
+                Text(title, color = Palette.fg, style = MaterialTheme.typography.titleSmall)
+                Text(meta, color = Palette.muted, style = MaterialTheme.typography.bodySmall,
+                    maxLines = 2, overflow = TextOverflow.Ellipsis)
+                if (linked != null && active) Text(queueStatusText(linked),
+                    color = queueStatusColor(linked), style = MaterialTheme.typography.bodySmall)
             }
+            MoreActions("Действия с файлом ${rec.name}", buildList {
+                if (linked == null) {
+                    if (archived != null) add(MenuAction("Распознать заново", AppIcons.Refresh) { vm.reprocessProcessed(archived.id) })
+                    else add(MenuAction("Распознать", AppIcons.Play) { vm.transcribeWatched(rec) })
+                } else if (!active) {
+                    add(MenuAction("Распознать заново", AppIcons.Refresh) { vm.reprocessItem(linked.id) })
+                }
+                if (linked != null) add(MenuAction("Показать в очереди", AppIcons.Library) { vm.showQueue() })
+                add(MenuAction("Поделиться файлом", AppIcons.Share) {
+                    ResultExporter.shareDocument(ctx, rec.name, Uri.parse(rec.uri))
+                })
+            })
         }
+        ArchivedDetails(archived)
+        PlaybackProgress(current, player, archived?.durationSec ?: linked?.durationSec)
+        ProcessedLinks(vm, archived)
+    }
+}
+
+private fun formatWatchedSize(bytes: Long): String? = when {
+    bytes < 0 -> null
+    bytes >= 1_000_000 -> "%.1f МБ".format(bytes / 1e6)
+    bytes >= 1000 -> "${bytes / 1000} КБ"
+    else -> "$bytes Б"
+}
+
+@Composable
+private fun ArchivedDetails(archived: ProcessedRecord?) {
+    if (archived == null) return
+    Spacer(Modifier.height(10.dp))
+    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(Palette.panel2)
+        .padding(horizontal = 12.dp, vertical = 10.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Icon(AppIcons.Sparkles, null, tint = Palette.yellow, modifier = Modifier.size(16.dp))
+            Spacer(Modifier.width(6.dp))
+            Text(archived.topic?.takeIf { it.isNotBlank() } ?: "Встреча обработана",
+                color = Palette.fg, style = MaterialTheme.typography.titleSmall)
+        }
+        val brief = remember(archived.id, archived.aiText, archived.resultText) { archived.meetingSummary() }
+        if (brief.isNotBlank()) {
+            Spacer(Modifier.height(4.dp))
+            Text(brief, color = Palette.muted, style = MaterialTheme.typography.bodySmall,
+                maxLines = 3, overflow = TextOverflow.Ellipsis)
+        }
+    }
+}
+
+@Composable
+private fun PlaybackProgress(current: Boolean, player: RecordingPlayer.PlayerState, fallbackDurationSec: Double?) {
+    if (!current) return
+    val duration = player.durationMs.takeIf { it > 0 } ?: ((fallbackDurationSec ?: 0.0) * 1000).toInt()
+    Spacer(Modifier.height(12.dp))
+    InlineProgress(player.positionMs.toFloat() / duration.coerceAtLeast(1))
+    Text("${Formats.fmtDur(player.positionMs / 1000.0)} / ${Formats.fmtDur(duration / 1000.0)}",
+        color = Palette.muted, style = MaterialTheme.typography.bodySmall)
+}
+
+@Composable
+private fun ProcessedLinks(vm: AppViewModel, archived: ProcessedRecord?) {
+    if (archived == null) return
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        LinkButton("Открыть текст") { vm.openProcessedResult(archived.id) }
+        if (archived.hasAi()) LinkButton("Саммари") { vm.openProcessedResult(archived.id, showAi = true) }
     }
 }

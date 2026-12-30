@@ -9,6 +9,13 @@ import android.provider.OpenableColumns
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.frozen12.transcriber.audio.AudioDecoder
+import com.frozen12.transcriber.audio.MediaTypes
+import com.frozen12.transcriber.monitor.FolderScan
+import com.frozen12.transcriber.monitor.WatchedFile
+import com.frozen12.transcriber.monitor.WatchedFiles
+import com.frozen12.transcriber.monitor.WatchedFolder
+import com.frozen12.transcriber.monitor.WatchedFoldersStore
+import com.frozen12.transcriber.monitor.WatchedScanner
 import com.frozen12.transcriber.engine.AiConfig
 import com.frozen12.transcriber.engine.AiSummary
 import com.frozen12.transcriber.engine.CancelSignal
@@ -36,6 +43,8 @@ import com.frozen12.transcriber.recorder.RecordingPlayer
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
@@ -155,6 +164,12 @@ data class UiState(
     val noiseSuppressionEnabled: Boolean = false,
     val autoProcessRecording: Boolean = true,
     val recordings: List<LocalRecording> = emptyList(),
+    val watchedFolders: List<WatchedFolder> = emptyList(),
+    val watchedFiles: List<WatchedFile> = emptyList(),
+    /** Предупреждения по конкретным папкам: нет доступа либо показана только часть файлов. */
+    val watchedWarnings: Map<String, String> = emptyMap(),
+    val watchedScanning: Boolean = false,
+    val watchedNotice: String? = null,
     val player: RecordingPlayer.PlayerState = RecordingPlayer.PlayerState(),
     // ИИ-саммари
     val aiEnabled: Boolean = false,
@@ -188,6 +203,7 @@ data class UiState(
 class AppViewModel(app: Application) : AndroidViewModel(app) {
     private val prefs = app.getSharedPreferences("transcriber", Context.MODE_PRIVATE)
     private val processedFile = File(app.filesDir, "processed_records.json")
+    private val watchedFoldersFile = File(app.filesDir, "monitored_folders.json")
     private val store = ModelStore(File(app.filesDir, "models"))
     private val _state = MutableStateFlow(UiState())
     val state: StateFlow<UiState> = _state
@@ -203,7 +219,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     @Volatile private var aiSignal: CancelSignal? = null
     // Запись, завершившаяся во время обработки очереди: запустить её распознавание после текущей очереди.
     @Volatile private var autoStartAfterQueue = false
-    private val player: RecordingPlayer by lazy { RecordingPlayer(viewModelScope) }
+    private val player: RecordingPlayer by lazy { RecordingPlayer(viewModelScope, app) }
+    private val watchScanLock = Any()
+    private var watchScanJob: Job? = null
+    private var watchScanRequested = false
+    private var watchForegroundJob: Job? = null
 
     init {
         val model = runCatching { TranscriberModel.valueOf(prefs.getString("model", "GIGAAM")!!) }
@@ -240,6 +260,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 aiServerModels = loadList("ai_server_models", emptyList()),
                 recorder = RecorderController.state.value,
                 processed = ProcessedStore.load(processedFile),
+                watchedFolders = WatchedFoldersStore.load(watchedFoldersFile),
             )
         }
         refreshModels()
@@ -803,8 +824,208 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         runCatching { player.toggle(rec.file) }
     }
 
+    fun togglePlayWatched(file: WatchedFile) {
+        val ok = player.toggle(Uri.parse(file.uri))
+        if (!ok) _state.update { it.copy(status = "Не удалось воспроизвести: ${file.name}") }
+    }
+
     fun stopPlayer() {
         runCatching { player.stop() }
+    }
+
+    /** Показать очередь «Файлов» (например, из карточки файла, который уже обрабатывается). */
+    fun showQueue() {
+        _state.update { it.copy(tab = MainTab.FILES, filesSection = FilesSection.QUEUE) }
+    }
+
+    /** Распознать файл из выбранной папки вручную: добавить в очередь и сразу запустить. */
+    fun transcribeWatched(file: WatchedFile) {
+        val st = _state.value
+        if (st.busy || st.downloading) {
+            _state.update { it.copy(status = "Дождитесь окончания обработки или остановите её") }
+            return
+        }
+        val uri = Uri.parse(file.uri)
+        val existing = st.items.firstOrNull { it.uri == uri }
+        if (existing != null && (existing.status == ItemStatus.PENDING || existing.status == ItemStatus.PROCESSING)) {
+            _state.update { it.copy(status = "Файл уже в очереди") }
+            return
+        }
+        if (existing != null) {
+            updateItem(existing.id) {
+                it.copy(
+                    status = ItemStatus.PENDING, progress = 0f, error = null,
+                    estSec = estimate(st.model, it.durationSec), realSec = null,
+                    txtFile = null, srtFile = null, resultText = null, srtText = null,
+                    aiFile = null, aiText = null, aiError = null, topic = null,
+                )
+            }
+        } else {
+            val item = QueueItem(
+                id = nextId.getAndIncrement(), uri = uri, name = file.name,
+                durationSec = null, estSec = null, isRecording = false,
+            )
+            _state.update { it.copy(items = it.items + item) }
+        }
+        _state.update { it.copy(tab = MainTab.FILES, filesSection = FilesSection.QUEUE, status = "Обработка: ${file.name}") }
+        startProcessing()
+    }
+
+    // ---------- папки для мониторинга (SAF) ----------
+
+    /** Обновлять список при возвращении в приложение и каждые 30 секунд, пока оно на переднем плане. */
+    fun onAppForeground() {
+        refreshWatchedFiles()
+        watchForegroundJob?.cancel()
+        watchForegroundJob = viewModelScope.launch {
+            while (isActive) {
+                delay(30_000)
+                refreshWatchedFiles()
+            }
+        }
+    }
+
+    fun onAppBackground() {
+        watchForegroundJob?.cancel()
+        watchForegroundJob = null
+    }
+
+    /** Запросить обновление списка отслеживаемых файлов; частые вызовы объединяются. */
+    fun refreshWatchedFiles() {
+        synchronized(watchScanLock) {
+            watchScanRequested = true
+            _state.update { it.copy(watchedScanning = true) }
+            if (watchScanJob?.isActive == true) return
+            watchScanJob = viewModelScope.launch(Dispatchers.IO) { runWatchedScans() }
+        }
+    }
+
+    private suspend fun runWatchedScans() {
+        try {
+            while (true) {
+                val folders = synchronized(watchScanLock) {
+                    if (!watchScanRequested) {
+                        watchScanJob = null
+                        _state.update { it.copy(watchedScanning = false) }
+                        return
+                    }
+                    watchScanRequested = false
+                    _state.value.watchedFolders
+                }
+                val ctx = getApplication<Application>()
+                val results: List<FolderScan> = folders.map { WatchedScanner.scan(ctx, it) }
+                _state.update { st ->
+                    val allowed = st.watchedFolders.mapTo(HashSet()) { it.uri }
+                    val accepted = results.filter { it.folder.uri in allowed }
+                    val warnings = accepted.mapNotNull { scan ->
+                        val note = scan.error ?: if (scan.truncated) {
+                            "Показаны последние ${scan.files.size} файлов — папка большая"
+                        } else null
+                        note?.let { scan.folder.uri to it }
+                    }.toMap()
+                    st.copy(watchedFiles = WatchedFiles.merge(accepted), watchedWarnings = warnings)
+                }
+            }
+        } catch (e: CancellationException) {
+            synchronized(watchScanLock) { watchScanJob = null }
+            throw e
+        } catch (e: Exception) {
+            synchronized(watchScanLock) {
+                watchScanJob = null
+                watchScanRequested = false
+            }
+            _state.update {
+                it.copy(
+                    watchedScanning = false,
+                    watchedNotice = "Не удалось обновить список файлов: " + (e.message ?: "ошибка").take(120),
+                )
+            }
+        }
+    }
+
+    /** Добавить выбранную системным диалогом папку; повторный выбор возвращает доступ. */
+    fun addWatchedFolder(treeUri: Uri) {
+        val ctx = getApplication<Application>()
+        viewModelScope.launch(Dispatchers.IO) {
+            val uriText = treeUri.toString()
+            val current = _state.value.watchedFolders
+            val existing = current.firstOrNull { it.uri == uriText }
+            val hadPermission = WatchedScanner.hasReadPermission(ctx, treeUri)
+            if (existing != null && hadPermission) {
+                _state.update { it.copy(watchedNotice = "Эта папка уже добавлена: ${existing.name}") }
+                return@launch
+            }
+            if (existing == null && current.size >= WatchedFiles.MAX_FOLDERS) {
+                _state.update { it.copy(watchedNotice = "Можно добавить не больше ${WatchedFiles.MAX_FOLDERS} папок") }
+                return@launch
+            }
+            if (!hadPermission) {
+                runCatching { ctx.contentResolver.takePersistableUriPermission(treeUri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
+            }
+            if (!WatchedScanner.hasReadPermission(ctx, treeUri)) {
+                _state.update { it.copy(watchedNotice = "Не удалось сохранить доступ к выбранной папке") }
+                return@launch
+            }
+            val folder = try {
+                WatchedScanner.describeRoot(ctx, treeUri, existing?.addedAt ?: System.currentTimeMillis())
+            } catch (e: Exception) {
+                if (!hadPermission) {
+                    runCatching { ctx.contentResolver.releasePersistableUriPermission(treeUri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
+                }
+                _state.update {
+                    it.copy(watchedNotice = "Не удалось открыть папку: " + (e.message ?: "нет доступа").take(110))
+                }
+                return@launch
+            }
+            val latest = _state.value.watchedFolders
+            val alreadyInList = latest.any { it.uri == uriText }
+            if (!alreadyInList && latest.size >= WatchedFiles.MAX_FOLDERS) {
+                if (!hadPermission) {
+                    runCatching { ctx.contentResolver.releasePersistableUriPermission(treeUri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
+                }
+                _state.update { it.copy(watchedNotice = "Можно добавить не больше ${WatchedFiles.MAX_FOLDERS} папок") }
+                return@launch
+            }
+            val updated = if (alreadyInList) latest.map { if (it.uri == uriText) folder else it } else latest + folder
+            saveWatchedFolders(updated)
+            _state.update {
+                it.copy(
+                    watchedFolders = updated,
+                    watchedNotice = if (alreadyInList) "Доступ к папке обновлён: ${folder.name}"
+                    else "Папка добавлена: ${folder.name}",
+                )
+            }
+            refreshWatchedFiles()
+        }
+    }
+
+    /** Убрать папку из мониторинга. Сами файлы и результаты распознавания не удаляются. */
+    fun removeWatchedFolder(folder: WatchedFolder) {
+        val key = folder.uri
+        if (_state.value.watchedFiles.any { it.folderUri == key && it.uri == _state.value.player.path }) {
+            runCatching { player.stop() }
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            val ctx = getApplication<Application>()
+            val updated = _state.value.watchedFolders.filterNot { it.uri == key }
+            saveWatchedFolders(updated)
+            runCatching {
+                ctx.contentResolver.releasePersistableUriPermission(Uri.parse(key), Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            _state.update { st ->
+                st.copy(
+                    watchedFolders = updated,
+                    watchedFiles = st.watchedFiles.filterNot { it.folderUri == key },
+                    watchedWarnings = st.watchedWarnings - key,
+                    watchedNotice = "Папка убрана из мониторинга: ${folder.name}",
+                )
+            }
+        }
+    }
+
+    private fun saveWatchedFolders(folders: List<WatchedFolder>) {
+        runCatching { WatchedFoldersStore.save(watchedFoldersFile, folders) }
+            .onFailure { android.util.Log.w("Transcriber", "save watched folders: ${it.message}") }
     }
 
     /** Переименовать запись (файл в приватной папке + копию в «Загрузки/Transcriber»). */
@@ -930,24 +1151,15 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                         android.util.Log.w("Transcriber", "query display name (all): ${e.message}")
                     }
                 }
-                var display = name?.takeIf { it.isNotBlank() }
+                val rawName = name?.takeIf { it.isNotBlank() }
                     ?: (uri.lastPathSegment?.substringAfterLast('/') ?: "audio")
-                var dot = display.lastIndexOf('.')
-                if (dot < 0) {
-                    // имя без расширения (например, content://media/.../<id>) — берём по MIME-типу
-                    val mime = try {
-                        ctx.contentResolver.getType(uri)
-                    } catch (_: Exception) {
-                        null
-                    }
-                    val ext = MIME_EXT[mime] ?: MIME_EXT[mime?.substringBefore(';')?.trim()]
-                    if (ext != null) {
-                        display += ext
-                        dot = display.lastIndexOf('.')
-                    }
+                val mime = try {
+                    ctx.contentResolver.getType(uri)
+                } catch (_: Exception) {
+                    null
                 }
-                val ext = if (dot >= 0) display.substring(dot).lowercase() else ""
-                if (ext !in MEDIA_EXT) {
+                // имя без расширения (content://media/.../<id>) дополняется по MIME-типу
+                val display = MediaTypes.normalizeName(rawName, mime) ?: run {
                     skipped++
                     continue
                 }
@@ -1453,32 +1665,16 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     override fun onCleared() {
         super.onCleared()
         processJob?.cancel()
+        watchForegroundJob?.cancel()
+        synchronized(watchScanLock) {
+            watchScanRequested = false
+            watchScanJob?.cancel()
+            watchScanJob = null
+        }
         runCatching { player.release() }
         runCatching { giga?.close() }
         runCatching { tiny?.close() }
         runCatching { whisper?.close() }
     }
 
-    companion object {
-        val MIME_EXT = mapOf(
-            "audio/mp4" to ".m4a", "audio/x-m4a" to ".m4a", "audio/mp4a-latm" to ".m4a",
-            "video/mp4" to ".mp4", "audio/mpeg" to ".mp3", "audio/mp3" to ".mp3",
-            "audio/wav" to ".wav", "audio/x-wav" to ".wav", "audio/wave" to ".wav",
-            "audio/flac" to ".flac", "audio/x-flac" to ".flac", "audio/ogg" to ".ogg",
-            "audio/opus" to ".opus", "audio/webm" to ".webm", "video/webm" to ".webm",
-            "audio/aac" to ".aac", "audio/x-aac" to ".aac", "audio/3gpp" to ".3gp",
-            "video/3gpp" to ".3gp", "video/x-matroska" to ".mkv", "audio/x-matroska" to ".mka",
-            "video/quicktime" to ".mov", "audio/amr" to ".amr", "video/x-msvideo" to ".avi",
-            "video/x-ms-wmv" to ".wmv", "video/mpeg" to ".mpg", "audio/x-ms-wma" to ".wma",
-            "audio/aiff" to ".aiff", "audio/x-aiff" to ".aiff",
-        )
-
-        val MEDIA_EXT = setOf(
-            ".mp3", ".mp2", ".wav", ".m4a", ".m4b", ".aac", ".flac", ".ogg", ".opus", ".wma",
-            ".aiff", ".aif", ".caf", ".amr", ".ac3", ".mka", ".wv", ".ape",
-            ".mp4", ".m4v", ".mkv", ".avi", ".mov", ".webm", ".wmv", ".asf", ".flv", ".f4v",
-            ".mpg", ".mpeg", ".mpe", ".m2v", ".ts", ".mts", ".m2ts", ".m2t", ".3gp", ".3g2",
-            ".vob", ".ogv", ".rm", ".rmvb", ".divx", ".dv", ".mxf",
-        )
-    }
 }

@@ -1,6 +1,8 @@
 package com.frozen12.transcriber.recorder
 
+import android.content.Context
 import android.media.MediaPlayer
+import android.net.Uri
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -11,9 +13,10 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.io.File
 
-/** Проигрывание записей диктофона (WAV) через MediaPlayer: play/pause, прогресс. */
-class RecordingPlayer(private val scope: CoroutineScope) {
+/** Проигрывание записей диктофона (WAV) и документов из выбранных папок через MediaPlayer. */
+class RecordingPlayer(private val scope: CoroutineScope, private val context: Context) {
     data class PlayerState(
+        /** Ключ источника: абсолютный путь для файла или URI для документа. */
         val path: String? = null,
         val playing: Boolean = false,
         val positionMs: Int = 0,
@@ -26,10 +29,18 @@ class RecordingPlayer(private val scope: CoroutineScope) {
     private var ticker: Job? = null
 
     /** Включить/поставить на паузу запись; другой файл переключает проигрывание. */
-    fun toggle(file: File) {
-        val cur = player
+    fun toggle(file: File): Boolean {
         val p = file.absolutePath
-        if (cur != null && _state.value.path == p) {
+        if (_state.value.path != p && !file.isFile) return false
+        return toggleSource(p) { mp -> mp.setDataSource(p) }
+    }
+
+    /** Проигрывание содержимого content:// из выбранной SAF-папки. */
+    fun toggle(uri: Uri): Boolean = toggleSource(uri.toString()) { mp -> mp.setDataSource(context, uri) }
+
+    private fun toggleSource(key: String, configure: (MediaPlayer) -> Unit): Boolean {
+        val cur = player
+        if (cur != null && _state.value.path == key) {
             try {
                 if (cur.isPlaying) {
                     cur.pause()
@@ -39,16 +50,16 @@ class RecordingPlayer(private val scope: CoroutineScope) {
                     _state.update { it.copy(playing = true) }
                     startTicker()
                 }
+                return true
             } catch (_: Exception) {
                 stop()
+                return false
             }
-            return
         }
         stop()
-        if (!file.isFile) return
         try {
             val mp = MediaPlayer()
-            mp.setDataSource(p)
+            configure(mp)
             mp.prepare()
             mp.setOnCompletionListener {
                 _state.update { st -> st.copy(playing = false, positionMs = st.durationMs) }
@@ -60,11 +71,13 @@ class RecordingPlayer(private val scope: CoroutineScope) {
             mp.start()
             player = mp
             _state.value = PlayerState(
-                path = p, playing = true, positionMs = 0, durationMs = mp.duration.coerceAtLeast(0),
+                path = key, playing = true, positionMs = 0, durationMs = mp.duration.coerceAtLeast(0),
             )
             startTicker()
+            return true
         } catch (_: Exception) {
             stop()
+            return false
         }
     }
 

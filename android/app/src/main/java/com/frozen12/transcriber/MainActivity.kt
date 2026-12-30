@@ -24,6 +24,10 @@ class MainActivity : ComponentActivity() {
         if (!uris.isNullOrEmpty()) vm.addFiles(uris)
     }
 
+    private val pickWatchFolder = registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+        if (uri != null) vm.addWatchedFolder(uri)
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge(
@@ -34,9 +38,9 @@ class MainActivity : ComponentActivity() {
         setContent {
             TranscriberTheme {
                 val state by vm.state.collectAsState()
-                TranscriberApp(vm, state) {
+                TranscriberApp(vm, state, onPickFiles = {
                     pickFiles.launch(arrayOf("audio/*", "video/*"))
-                }
+                }, onPickWatchFolder = { pickWatchFolder.launch(null) })
             }
         }
     }
@@ -44,6 +48,16 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         handleIntent(intent)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        vm.onAppForeground()
+    }
+
+    override fun onPause() {
+        vm.onAppBackground()
+        super.onPause()
     }
 
     /** Приём файлов через «Поделиться» из других приложений. */

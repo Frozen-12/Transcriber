@@ -24,6 +24,7 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
@@ -49,17 +50,25 @@ import com.frozen12.transcriber.engine.DEFAULT_WHISPER_PROMPT
 import com.frozen12.transcriber.BuildConfig
 import com.frozen12.transcriber.engine.PromptTemplates
 import com.frozen12.transcriber.engine.TranscriberModel
+import com.frozen12.transcriber.monitor.WatchedFolder
 
 enum class SettingsPage(val title: String) {
     MODELS("Модели распознавания"), AI("Подключение к ИИ"), PROMPT("Промпт для саммари"),
-    WHISPER("Словарь Whisper"), ABOUT("О приложении")
+    WHISPER("Словарь Whisper"), WATCHED("Папки для мониторинга"), ABOUT("О приложении")
 }
 
 @Composable
 fun SettingsScreen(vm: AppViewModel, state: UiState, page: SettingsPage?, open: (SettingsPage) -> Unit,
-    back: () -> Unit, modifier: Modifier = Modifier) {
+    back: () -> Unit, modifier: Modifier = Modifier, onAddWatchFolder: () -> Unit = {}) {
     Column(modifier.padding(horizontal = 20.dp)) {
-        if (page != null) TopBackBar(page.title, back)
+        if (page != null) {
+            TopBackBar(page.title, back, actions = {
+                if (page == SettingsPage.WATCHED) {
+                    AppIconButton(AppIcons.Refresh, "Обновить список файлов", { vm.refreshWatchedFiles() },
+                        enabled = !state.watchedScanning, tint = Palette.accent2)
+                }
+            })
+        }
         androidx.compose.runtime.key(page) {
             Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(vertical = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -68,10 +77,17 @@ fun SettingsScreen(vm: AppViewModel, state: UiState, page: SettingsPage?, open: 
                     SettingsPage.AI -> AiSettingsCard(vm, state)
                     SettingsPage.PROMPT -> PromptCard(vm, state)
                     SettingsPage.WHISPER -> WhisperPromptCard(vm, state)
+                    SettingsPage.WATCHED -> WatchedFoldersCard(vm, state, onAddWatchFolder)
                     SettingsPage.ABOUT -> AboutCard()
                     null -> {
                         ScreenHeader("Настройки")
-                        SectionLabel("Распознавание")
+                        SectionLabel("Записи")
+                        SectionCard(inset = 4.dp) {
+                            val detail = if (state.watchedFolders.isEmpty()) "Выберите папки с аудио и видео"
+                            else "Папок: ${state.watchedFolders.size} · файлов: ${state.watchedFiles.size}"
+                            OptionRow(AppIcons.Folder, "Папки для мониторинга", detail) { open(SettingsPage.WATCHED) }
+                        }
+                        SectionLabel("Распознавание", Modifier.padding(top = 8.dp))
                         SectionCard(inset = 4.dp) {
                             OptionRow(AppIcons.Layers, "Модели", "На устройстве: ${state.modelReady.values.count { it }} из ${TranscriberModel.entries.size}") {
                                 open(SettingsPage.MODELS)
@@ -501,6 +517,76 @@ internal fun PromptTemplatePicker(
                 },
             )
         }
+    }
+}
+
+@Composable
+private fun WatchedFoldersCard(vm: AppViewModel, state: UiState, onAddWatchFolder: () -> Unit) {
+    var confirmRemove by remember { mutableStateOf<WatchedFolder?>(null) }
+    SectionCard {
+        Text(
+            "Приложение показывает в «Моих записях» аудио и видео из выбранных папок, включая вложенные. " +
+                "Файлы остаются на своих местах и не копируются. Список обновляется при открытии приложения " +
+                "и каждые 30 секунд, пока оно открыто. Распознавание запускается вручную.",
+            color = Palette.muted, fontSize = 13.sp, lineHeight = 19.sp,
+        )
+        Spacer(Modifier.height(12.dp))
+        PrimaryButton("Добавить папку", onAddWatchFolder, Modifier.fillMaxWidth(), true, AppIcons.Plus)
+        if (state.watchedScanning) {
+            Spacer(Modifier.height(10.dp))
+            Text("Обновление списка файлов…", color = Palette.muted, fontSize = 13.sp)
+            Spacer(Modifier.height(6.dp))
+            IndeterminateProgress()
+        }
+    }
+    state.watchedNotice?.let { StatusLine(it) }
+    if (state.watchedFolders.isEmpty()) {
+        SectionCard {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                IconTile(AppIcons.Folder, Palette.accent2)
+                Text(
+                    "Пока нет отслеживаемых папок. Нажмите «Добавить папку», чтобы выбрать папку с записями.",
+                    Modifier.padding(start = 12.dp), color = Palette.muted, style = MaterialTheme.typography.bodyMedium,
+                )
+            }
+        }
+    } else {
+        SectionCard(inset = 6.dp) {
+            state.watchedFolders.forEachIndexed { index, folder ->
+                if (index > 0) HorizontalDivider(Modifier.padding(start = 52.dp), color = Palette.border)
+                val warning = state.watchedWarnings[folder.uri]
+                val count = state.watchedFiles.count { it.folderUri == folder.uri }
+                Row(
+                    Modifier.fillMaxWidth().heightIn(min = 64.dp).padding(vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    if (!narrowTextLayout()) {
+                        IconTile(AppIcons.Folder, if (warning != null) Palette.yellow else Palette.accent2)
+                        Spacer(Modifier.width(12.dp))
+                    }
+                    Column(Modifier.weight(1f).padding(end = 8.dp)) {
+                        Text(folder.name, color = Palette.fg, style = MaterialTheme.typography.titleSmall)
+                        if (folder.location.isNotBlank()) {
+                            Text(folder.location, color = Palette.muted, style = MaterialTheme.typography.bodySmall)
+                        }
+                        val detail = warning ?: if (count == 0) "Поддерживаемых файлов пока нет" else "Файлов: $count"
+                        Text(detail, color = if (warning != null) Palette.yellow else Palette.muted,
+                            style = MaterialTheme.typography.bodySmall)
+                    }
+                    AppIconButton(AppIcons.Trash, "Убрать папку ${folder.name} из мониторинга",
+                        onClick = { confirmRemove = folder }, tint = Palette.muted)
+                }
+            }
+        }
+    }
+    confirmRemove?.let { folder ->
+        ConfirmRemoval(
+            "Убрать папку из мониторинга?",
+            "Папка «${folder.name}» исчезнет из списка, а её файлы — из «Моих записей». Сами файлы и уже готовые расшифровки останутся на месте.",
+            onDismiss = { confirmRemove = null },
+            onConfirm = { vm.removeWatchedFolder(folder); confirmRemove = null },
+            confirm = "Убрать",
+        )
     }
 }
 

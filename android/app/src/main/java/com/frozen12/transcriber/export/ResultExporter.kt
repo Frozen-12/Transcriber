@@ -79,6 +79,16 @@ object ResultExporter {
         }
     }
 
+    /** Переслать файл из выбранной папки, не раскрывая приватные пути. */
+    fun shareDocument(ctx: Context, name: String, uri: Uri) {
+        try {
+            val mime = ctx.contentResolver.getType(uri) ?: "*/*"
+            shareUri(ctx, name, mime, uri)
+        } catch (e: Exception) {
+            android.util.Log.w("Transcriber", "share document failed: ${e.message}")
+        }
+    }
+
     /** Переслать существующий файл (например, запись диктофона) через «Поделиться». */
     fun shareFile(ctx: Context, name: String, mime: String, file: File) {
         try {

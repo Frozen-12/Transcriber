@@ -36,14 +36,14 @@ import androidx.compose.ui.unit.sp
  * плюс полноэкранные экраны результата и импорта записей.
  */
 @Composable
-fun TranscriberApp(vm: AppViewModel, state: UiState, onPickFiles: () -> Unit) {
+fun TranscriberApp(vm: AppViewModel, state: UiState, onPickFiles: () -> Unit, onPickWatchFolder: () -> Unit) {
     val resultItem = state.resultDocument()
     val resultId = state.resultItemId ?: state.resultProcessedId
     val screens = rememberSaveableStateHolder()
     when {
         resultItem != null -> ResultScreen(vm, state, resultItem)
         state.importOpen -> ImportScreen(vm, state)
-        else -> screens.SaveableStateProvider("main") { MainTabs(vm, state, onPickFiles) }
+        else -> screens.SaveableStateProvider("main") { MainTabs(vm, state, onPickFiles, onPickWatchFolder) }
     }
     if (resultId != null && resultItem == null) {
         LaunchedEffect(resultId) { vm.closeResult() }
@@ -51,7 +51,7 @@ fun TranscriberApp(vm: AppViewModel, state: UiState, onPickFiles: () -> Unit) {
 }
 
 @Composable
-private fun MainTabs(vm: AppViewModel, state: UiState, onPickFiles: () -> Unit) {
+private fun MainTabs(vm: AppViewModel, state: UiState, onPickFiles: () -> Unit, onPickWatchFolder: () -> Unit) {
     val recording = state.recorder.active || state.recorder.starting
     val pendingCount = state.items.count { it.status == ItemStatus.PENDING || it.status == ItemStatus.PROCESSING }
     val tabs = rememberSaveableStateHolder()
@@ -68,6 +68,11 @@ private fun MainTabs(vm: AppViewModel, state: UiState, onPickFiles: () -> Unit) 
             state.tab == MainTab.SETTINGS && page != null -> page = null
             else -> navigate(MainTab.RECORDER)
         }
+    }
+    fun openWatchFolders() {
+        page = SettingsPage.WATCHED
+        fromFiles = false
+        vm.setTab(MainTab.SETTINGS)
     }
     BackHandler(enabled = state.tab != MainTab.RECORDER) { back() }
     Box(Modifier.fillMaxSize()) {
@@ -126,13 +131,13 @@ private fun MainTabs(vm: AppViewModel, state: UiState, onPickFiles: () -> Unit) 
                 val contentModifier = Modifier.widthIn(max = 680.dp).fillMaxSize()
                 tabs.SaveableStateProvider(state.tab.name) {
                     when (state.tab) {
-                        MainTab.RECORDER -> RecorderScreen(vm, state, contentModifier)
+                        MainTab.RECORDER -> RecorderScreen(vm, state, contentModifier, ::openWatchFolders)
                         MainTab.FILES -> FilesScreen(vm, state, onPickFiles, contentModifier) {
                             page = SettingsPage.AI
                             fromFiles = true
                             vm.setTab(MainTab.SETTINGS)
                         }
-                        MainTab.SETTINGS -> SettingsScreen(vm, state, page, { page = it }, ::back, contentModifier)
+                        MainTab.SETTINGS -> SettingsScreen(vm, state, page, { page = it }, ::back, contentModifier, onPickWatchFolder)
                     }
                 }
             }
