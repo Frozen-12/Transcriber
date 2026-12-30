@@ -151,6 +151,8 @@ data class UiState(
     // запись с микрофона
     val recorder: RecorderController.State = RecorderController.State(),
     val liveTranscriptEnabled: Boolean = true,
+    val noiseSuppressionAvailable: Boolean = false,
+    val noiseSuppressionEnabled: Boolean = false,
     val autoProcessRecording: Boolean = true,
     val recordings: List<LocalRecording> = emptyList(),
     val player: RecordingPlayer.PlayerState = RecordingPlayer.PlayerState(),
@@ -217,6 +219,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 diarization = prefs.getBoolean("diarization", false),
                 whisperPrompt = prefs.getString("whisper_prompt", DEFAULT_WHISPER_PROMPT) ?: DEFAULT_WHISPER_PROMPT,
                 liveTranscriptEnabled = prefs.getBoolean("live_transcript", true),
+                noiseSuppressionAvailable = RecorderController.noiseSuppressionAvailable,
+                noiseSuppressionEnabled = prefs.getBoolean("noise_suppression", false),
                 autoProcessRecording = prefs.getBoolean("auto_process_recording", true),
                 aiEnabled = prefs.getBoolean("ai_enabled", false),
                 aiProvider = prefs.getString("ai_provider", "go") ?: "go",
@@ -430,6 +434,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun setLiveTranscriptEnabled(v: Boolean) {
         prefs.edit().putBoolean("live_transcript", v).apply()
         _state.update { it.copy(liveTranscriptEnabled = v) }
+    }
+
+    fun setNoiseSuppressionEnabled(v: Boolean) {
+        prefs.edit().putBoolean("noise_suppression", v).apply()
+        _state.update { it.copy(noiseSuppressionEnabled = v) }
     }
 
     fun setAutoProcessRecording(v: Boolean) {
@@ -689,15 +698,15 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         // Запись можно начинать и во время обработки очереди (распознавание идёт в другой корутине,
         // у диктофона своя потоковая сессия TinyASR). Нельзя только во время загрузки модели.
         if (st.downloading || st.recorder.active || st.recorder.starting) return
-        val wasBusy = st.busy
         val prevStatus = st.status
         runCatching { player.stop() }
         _state.update { it.copy(status = "Подготовка записи…") }
         viewModelScope.launch(Dispatchers.IO) {
             try {
                 RecorderController.start(
-                    live = _state.value.liveTranscriptEnabled,
-                    language = _state.value.language,
+                    live = st.liveTranscriptEnabled,
+                    noiseSuppression = st.noiseSuppressionAvailable && st.noiseSuppressionEnabled,
+                    language = st.language,
                     status = { s -> _state.update { it.copy(status = s) } },
                     progress = { p -> _state.update { it.copy(downloadProgress = p) } },
                 )

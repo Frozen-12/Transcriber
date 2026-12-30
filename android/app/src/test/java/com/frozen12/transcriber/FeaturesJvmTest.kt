@@ -13,6 +13,7 @@ import com.frozen12.transcriber.engine.SpeakerLabeler
 import com.frozen12.transcriber.engine.SpeakerSpan
 import com.frozen12.transcriber.engine.TinyAsrEngine
 import com.frozen12.transcriber.recorder.LocalRecordings
+import com.frozen12.transcriber.recorder.LivePcmQueue
 import com.frozen12.transcriber.recorder.WavFileWriter
 import com.frozen12.transcriber.ui.ProcessingIndicator
 import com.frozen12.transcriber.ui.processingIndicator
@@ -79,14 +80,17 @@ class FeaturesJvmTest {
             eng.ensure { }
             eng.openSession("ru", beam = 4, lowCpu = true).use { s ->
                 val pcm = pcmFile(p["pcm.ru"]!!)
-                val chunk = 5120
                 val snapshots = ArrayList<String>()
-                var pos = 0
-                while (pos < pcm.size) {
-                    val n = minOf(chunk, pcm.size - pos)
-                    snapshots.add(s.push(pcm.copyOfRange(pos, pos + n)))
-                    pos += n
+                val errors = ArrayList<String>()
+                // Тест подаёт всю фразу без пауз между чтениями микрофона.
+                LivePcmQueue(pcm.size / 5120 + 1, { errors.add(it) }) { snapshots.add(s.push(it)) }.use { live ->
+                    for (pos in pcm.indices step 1600) {
+                        val n = minOf(1600, pcm.size - pos)
+                        val audio = ShortArray(n) { (pcm[pos + it] * 32768).toInt().coerceIn(-32768, 32767).toShort() }
+                        live.offer(audio, n)
+                    }
                 }
+                assertTrue(errors.toString(), errors.isEmpty())
                 val fin = s.finish()
                 val nonEmpty = snapshots.filter { it.isNotEmpty() }
                 println("TinyASR live: промежуточных обновлений ${nonEmpty.size}/${snapshots.size}; " +

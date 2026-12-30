@@ -11,6 +11,7 @@ class WavFileWriter(private val file: File, private val sampleRate: Int = 16000)
     private val raf = RandomAccessFile(file, "rw")
     private var dataBytes = 0L
     private var closed = false
+    private var bytes = ByteArray(3200)
 
     init {
         raf.setLength(0)
@@ -47,18 +48,22 @@ class WavFileWriter(private val file: File, private val sampleRate: Int = 16000)
         raf.write((v shr 8) and 0xFF)
     }
 
-    /** Добавить моно-сэмплы float [-1..1]. */
+    /** Прямой путь из AudioRecord: сохраняем PCM16 без повторного округления. */
+    fun write(samples: ShortArray, count: Int = samples.size) {
+        if (closed || count <= 0) return
+        if (bytes.size < count * 2) bytes = ByteArray(count * 2)
+        for (i in 0 until count) {
+            val v = samples[i].toInt()
+            bytes[i * 2] = v.toByte()
+            bytes[i * 2 + 1] = (v shr 8).toByte()
+        }
+        raf.write(bytes, 0, count * 2)
+        dataBytes += count * 2L
+    }
+
     fun write(samples: FloatArray, count: Int = samples.size) {
         if (closed || count <= 0) return
-        raf.seek(44 + dataBytes)
-        val buf = ByteArray(count * 2)
-        for (i in 0 until count) {
-            val v = (samples[i].coerceIn(-1f, 1f) * 32767f).toInt()
-            buf[i * 2] = (v and 0xFF).toByte()
-            buf[i * 2 + 1] = ((v shr 8) and 0xFF).toByte()
-        }
-        raf.write(buf)
-        dataBytes += count * 2L
+        write(ShortArray(count) { (samples[it].coerceIn(-1f, 1f) * 32767f).toInt().toShort() })
     }
 
     /** Сколько сэмплов уже записано. */

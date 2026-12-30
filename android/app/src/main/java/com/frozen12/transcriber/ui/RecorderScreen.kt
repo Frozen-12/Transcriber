@@ -99,12 +99,20 @@ fun RecorderScreen(vm: AppViewModel, state: UiState, modifier: Modifier = Modifi
                     if (ready || !state.liveTranscriptEnabled) "Текст во время записи" else "При старте загрузится TinyASR · 45 МБ",
                     state.liveTranscriptEnabled, onChange = vm::setLiveTranscriptEnabled)
                 HorizontalDivider(Modifier.padding(start = 52.dp), color = Palette.border)
+                SwitchRow(AppIcons.Tune, "Очистка от шума",
+                    if (state.noiseSuppressionAvailable) "Фильтр Android при записи" else "Недоступна на этом устройстве",
+                    checked = state.noiseSuppressionAvailable && state.noiseSuppressionEnabled,
+                    enabled = state.noiseSuppressionAvailable, onChange = vm::setNoiseSuppressionEnabled)
+                HorizontalDivider(Modifier.padding(start = 52.dp), color = Palette.border)
                 SwitchRow(AppIcons.Document, "Автообработка",
                     if (state.autoProcessRecording) "Распознать после остановки" else "Запуск вручную в «Файлах»",
                     state.autoProcessRecording, tint = Palette.green, onChange = vm::setAutoProcessRecording)
             }
         }
-        if (state.status.isNotBlank() && state.status != "Готов к работе" && state.status != "Обработка завершена") {
+        if (rec.status.isNotBlank()) {
+            item { ErrorNotice(rec.status) }
+        }
+        if (state.status.isNotBlank() && state.status !in listOf("Готов к работе", "Обработка завершена", "Идёт запись…")) {
             item { StatusLine(state.status) }
         }
         item {
@@ -220,7 +228,11 @@ private fun ActiveRecording(vm: AppViewModel, state: UiState, modifier: Modifier
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Icon(if (rec.paused) AppIcons.Pause else AppIcons.RecordDot, null, Modifier.size(18.dp), tint = color)
                 Spacer(Modifier.width(6.dp))
-                Text(if (rec.paused) "Пауза" else "Идёт запись", color = color, style = MaterialTheme.typography.titleMedium)
+                Text(when {
+                    rec.stopping -> "Сохранение записи…"
+                    rec.paused -> "Пауза"
+                    else -> "Идёт запись"
+                }, color = color, style = MaterialTheme.typography.titleMedium)
             }
             Text(RecorderService.formatClock(rec.elapsedMs), style = MaterialTheme.typography.displayLarge,
                 autoSize = TextAutoSize.StepBased(22.sp, if (compact) 38.sp else 56.sp), maxLines = 1, color = Palette.fg)
@@ -239,9 +251,14 @@ private fun ActiveRecording(vm: AppViewModel, state: UiState, modifier: Modifier
                 verticalArrangement = Arrangement.spacedBy(8.dp), maxItemsInEachRow = if (stack) 1 else 2) {
                 SecondaryButton(if (rec.paused) "Продолжить" else "Пауза",
                     { if (rec.paused) vm.resumeRecording() else vm.pauseRecording() }, Modifier.weight(1f),
-                    icon = if (rec.paused) AppIcons.Play else AppIcons.Pause)
-                PrimaryButton("Стоп", vm::stopRecording, Modifier.weight(1f), icon = AppIcons.Stop,
+                    enabled = !rec.stopping, icon = if (rec.paused) AppIcons.Play else AppIcons.Pause)
+                PrimaryButton("Стоп", vm::stopRecording, Modifier.weight(1f), enabled = !rec.stopping, icon = AppIcons.Stop,
                     containerColor = Palette.record, contentColor = Color.White)
+            }
+            if (!rec.stopping) rec.noiseSuppressionActive?.let { active ->
+                Text(if (active) "Очистка от шума включена" else "Не удалось включить очистку. Запись идёт без фильтра.",
+                    style = MaterialTheme.typography.bodyMedium, color = if (active) Palette.green else Palette.yellow,
+                    textAlign = TextAlign.Center)
             }
             if (rec.status.isNotBlank()) ErrorNotice(rec.status)
             if (rec.liveEnabled) {

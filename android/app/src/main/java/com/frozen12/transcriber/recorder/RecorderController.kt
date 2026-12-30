@@ -34,6 +34,8 @@ object RecorderController {
         val active: Boolean = false,
         val paused: Boolean = false,
         val starting: Boolean = false,
+        val stopping: Boolean = false,
+        val noiseSuppressionActive: Boolean? = null,
         val elapsedMs: Long = 0,
         val liveText: String = "",
         val liveLang: String? = null,
@@ -50,7 +52,7 @@ object RecorderController {
     )
 
     private const val SAMPLE_RATE = 16000
-    private const val PUSH_SAMPLES = 5120 // 0.32 c — такт потоковой расшифровки TinyASR
+    val noiseSuppressionAvailable: Boolean get() = AndroidNoiseFilter.available
 
     private val _state = MutableStateFlow(State())
     val state: StateFlow<State> = _state
@@ -64,18 +66,12 @@ object RecorderController {
 
     @Volatile private var running = false
     @Volatile private var paused = false
-    @Volatile private var activeSession = false
-    private var thread: Thread? = null
+    @Volatile private var thread: Thread? = null
     private var audioRecord: AudioRecord? = null
-    private var writer: WavFileWriter? = null
+    private var suppressor: RecordingFilter? = null
+    private var liveQueue: LivePcmQueue? = null
     private var session: TinyAsrSession? = null
     private var liveEngine: TinyAsrEngine? = null
-    private var currentFile: File? = null
-    private var currentName: String = ""
-    private var pausedTotalMs = 0L
-    private var pauseStartedAt = 0L
-    private var recordedSamples = 0L
-    private var lastLiveText = ""
 
     fun init(context: Context) {
         appContext = context.applicationContext
@@ -84,7 +80,8 @@ object RecorderController {
     private fun app(): Context = appContext ?: throw IllegalStateException("RecorderController не инициализирован")
 
     /** Начать запись (вызывать из корутины на Dispatchers.IO). */
-    fun start(live: Boolean, language: String, status: (String) -> Unit, progress: (Float?) -> Unit) {
+    @Synchronized
+    fun start(live: Boolean, noiseSuppression: Boolean, language: String, status: (String) -> Unit, progress: (Float?) -> Unit) {
         if (running || _state.value.starting || _state.value.active) return
         val ctx = app()
         if (ContextCompat.checkSelfPermission(ctx, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
@@ -96,6 +93,8 @@ object RecorderController {
                 liveEnabled = live, status = "",
             )
         }
+        var createdFile: File? = null
+        var writer: WavFileWriter? = null
         try {
             // 1. Живая расшифровка — потоковая сессия TinyASR
             var liveOk = live
@@ -107,6 +106,7 @@ object RecorderController {
                     progress(null)
                     status("Загрузка TinyASR для расшифровки…")
                     val eng = TinyAsrEngine(store.tinyasrDir)
+                    liveEngine = eng
                     eng.ensure { status(it) }
                     val langs = when (language) {
                         "ru" -> "ru"
@@ -114,7 +114,6 @@ object RecorderController {
                         else -> "ru,en,uk"
                     }
                     session = eng.openSession(langs, beam = 4, lowCpu = true)
-                    liveEngine = eng
                 } catch (e: Exception) {
                     android.util.Log.w("Transcriber", "live transcribe unavailable: ${e.message}")
                     runCatching { session?.close() }; session = null
@@ -128,13 +127,12 @@ object RecorderController {
             // 2. Файл и WAV-писатель
             val dir = File(ctx.filesDir, "recordings").apply { mkdirs() }
             val stamp = SimpleDateFormat("yyyy-MM-dd HH-mm-ss", Locale.US).format(Date())
-            currentName = "Запись $stamp.wav"
-            val file = File(dir, currentName)
-            currentFile = file
-            writer = WavFileWriter(file)
-            recordedSamples = 0
-            pausedTotalMs = 0
-            lastLiveText = ""
+            var file = File(dir, "Запись $stamp.wav")
+            var suffix = 1
+            while (!file.createNewFile()) file = File(dir, "Запись $stamp (${suffix++}).wav")
+            createdFile = file
+            val wav = WavFileWriter(file)
+            writer = wav
             // 3. AudioRecord (16 кГц, моно, PCM16)
             val minBuf = AudioRecord.getMinBufferSize(
                 SAMPLE_RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT
@@ -146,29 +144,52 @@ object RecorderController {
                 throw RuntimeException("Не удалось инициализировать микрофон")
             }
             audioRecord = rec
-            running = true
             paused = false
-            activeSession = liveOk
-            rec.startRecording()
-            if (rec.recordingState != AudioRecord.RECORDSTATE_RECORDING) {
-                running = false
-                throw RuntimeException("Микрофон недоступен (возможно, занят другим приложением)")
+            suppressor = startCapture(createFilter = {
+                if (noiseSuppression) AndroidNoiseFilter.attach(rec.audioSessionId) else null
+            }) {
+                rec.startRecording()
+                check(rec.recordingState == AudioRecord.RECORDSTATE_RECORDING) {
+                    "Микрофон недоступен (возможно, занят другим приложением)"
+                }
+            }
+            val filtered = if (noiseSuppression) suppressor != null else null
+            session?.let { s ->
+                liveQueue = LivePcmQueue(onFailure = { message ->
+                    _state.update { it.copy(liveEnabled = false, status = message) }
+                }) { chunk ->
+                    val text = s.push(chunk)
+                    _state.update { it.copy(liveText = text, liveLang = s.currentLang ?: it.liveLang) }
+                }
             }
             status("")
             _levels.value = FloatArray(64)
-            _state.update { it.copy(starting = false, active = true, paused = false, liveEnabled = liveOk) }
+            running = true
+            _state.update { it.copy(starting = false, active = true, paused = false, liveEnabled = liveOk,
+                noiseSuppressionActive = filtered) }
             // 4. Foreground-сервис с уведомлением
             runCatching { RecorderService.start(ctx) }
             // 5. Поток чтения
-            val t = Thread({ recordLoop() }, "TranscriberRecorder")
+            val t = Thread({ recordLoop(rec, wav, file) }, "TranscriberRecorder")
             thread = t
             t.start()
         } catch (e: Exception) {
             running = false
-            cleanup()
+            releaseMicrophone()
+            runCatching { writer?.close() }
+            runCatching { createdFile?.delete() }
+            closeLive()
+            thread = null
             _state.value = State(liveEnabled = live)
             throw e
         }
+    }
+
+    private fun releaseMicrophone() {
+        runCatching { suppressor?.close() }
+        suppressor = null
+        runCatching { audioRecord?.release() }
+        audioRecord = null
     }
 
     @SuppressLint("MissingPermission")
@@ -197,130 +218,92 @@ object RecorderController {
         if (!running || !_state.value.active) return
         if (value == paused) return
         paused = value
-        if (value) {
-            pauseStartedAt = System.currentTimeMillis()
-        } else {
-            if (pauseStartedAt > 0) pausedTotalMs += System.currentTimeMillis() - pauseStartedAt
-            pauseStartedAt = 0
-        }
         _state.update { it.copy(paused = value) }
     }
 
-    private fun recordLoop() {
-        val rec = audioRecord ?: return
+    private fun recordLoop(rec: AudioRecord, wav: WavFileWriter, file: File) {
         val reader = ShortArray(1600) // 100 мс
-        val floatBuf = FloatArray(1600)
-        var liveBuf = FloatArray(PUSH_SAMPLES)
-        var liveLen = 0
-        var lastTick = System.currentTimeMillis()
-        val startedAt = System.currentTimeMillis()
-        while (running) {
-            val n = try {
-                rec.read(reader, 0, reader.size)
-            } catch (e: Exception) {
-                -1
-            }
-            if (n < 0) break
-            if (n == 0) continue
-            if (!paused) {
-                for (i in 0 until n) floatBuf[i] = reader[i] / 32768f
+        var error = ""
+        try {
+            while (running) {
+                val n = try {
+                    rec.read(reader, 0, reader.size)
+                } catch (e: Exception) {
+                    if (!running) break
+                    throw e
+                }
+                if (n < 0) {
+                    if (running) error = "Микрофон перестал передавать звук (код $n)."
+                    break
+                }
+                if (n == 0 || paused) continue
+                wav.write(reader, n)
+                liveQueue?.offer(reader, n)
                 if (_levels.subscriptionCount.value > 0) {
                     var peak = 0f
-                    for (i in 0 until n) peak = max(peak, abs(floatBuf[i]))
+                    for (i in 0 until n) peak = max(peak, abs(reader[i].toInt()) / 32768f)
                     val previous = _levels.value
                     val next = FloatArray(previous.size)
                     previous.copyInto(next, startIndex = 1)
                     next[next.lastIndex] = sqrt(peak)
                     _levels.value = next
                 }
-                runCatching { writer?.write(floatBuf, n) }
-                recordedSamples += n
-                if (activeSession && session != null) {
-                    if (liveLen + n > liveBuf.size) {
-                        val nb = FloatArray(max(liveBuf.size * 2, liveLen + n))
-                        System.arraycopy(liveBuf, 0, nb, 0, liveLen)
-                        liveBuf = nb
-                    }
-                    System.arraycopy(floatBuf, 0, liveBuf, liveLen, n)
-                    liveLen += n
-                    if (liveLen >= PUSH_SAMPLES) {
-                        val chunk = liveBuf.copyOfRange(0, liveLen)
-                        liveLen = 0
-                        pushLive(chunk)
-                    }
-                }
+                val elapsed = wav.samplesWritten * 1000 / SAMPLE_RATE
+                if (elapsed - _state.value.elapsedMs >= 200) _state.update { it.copy(elapsedMs = elapsed) }
             }
-            val now = System.currentTimeMillis()
-            if (now - lastTick >= 200) {
-                lastTick = now
-                val elapsed = ((if (paused) pauseStartedAt else now) - startedAt - pausedTotalMs).coerceAtLeast(0)
-                _state.update { it.copy(elapsedMs = elapsed) }
-            }
+        } catch (e: Exception) {
+            error = "Запись прервана: ${(e.message ?: "ошибка аудио").take(140)}"
+        } finally {
+            finishRecording(wav, file, error)
         }
     }
 
-    private fun pushLive(chunk: FloatArray) {
-        val s = session ?: return
-        try {
-            val txt = s.push(chunk)
-            val lang = s.currentLang
-            if (txt != lastLiveText || lang != null) {
-                lastLiveText = txt
-                _state.update { it.copy(liveText = txt, liveLang = lang ?: it.liveLang) }
+    /** И экран, и уведомление могут запросить остановку. Файл закрывает только поток записи. */
+    fun stop() {
+        val t = synchronized(this) {
+            if (running) {
+                running = false
+                _state.update { it.copy(stopping = true) }
+                runCatching { audioRecord?.stop() }
             }
-        } catch (_: Exception) {
+            thread
         }
+        t?.join()
     }
 
-    /** Остановить запись, сохранить WAV в «Загрузки/Transcriber»; итог приходит в [finished]. */
-    fun stop(): Finished? {
-        if (_state.value.starting) {
-            _state.update { it.copy(starting = false, status = "") }
-            return null
+    private fun finishRecording(wav: WavFileWriter, file: File, error: String) {
+        synchronized(this) {
+            running = false
+            _state.update { it.copy(stopping = true) }
+            releaseMicrophone()
         }
-        if (!running && !_state.value.active) return null
-        running = false
-        try {
-            audioRecord?.stop()
-        } catch (_: Exception) {
-        }
-        val t = thread
-        if (t != null && t !== Thread.currentThread()) {
-            runCatching { t.join(1500) }
-        }
-        thread = null
-        val liveTxt = runCatching { session?.finish() }.getOrNull() ?: lastLiveText
-        val totalSamples = writer?.samplesWritten ?: recordedSamples
-        val durationSec = totalSamples / SAMPLE_RATE.toDouble()
-        val file = currentFile
-        val name = currentName
+        val closed = runCatching { wav.close() }.isSuccess
+        val liveTxt = closeLive()
+        val durationSec = wav.samplesWritten / SAMPLE_RATE.toDouble()
+        val name = file.name
         val liveEnabled = _state.value.liveEnabled
-        cleanup()
         val ctx = appContext
         var result: Finished? = null
-        if (file != null && file.isFile && durationSec >= 0.5) {
+        if (closed && file.isFile && durationSec >= 0.5) {
             val savedTo = if (ctx != null) ResultExporter.saveFileToDownloads(ctx, name, "audio/wav", file) else null
             result = Finished(file, name, durationSec, savedTo, liveTxt)
-        } else {
-            runCatching { file?.delete() }
+        } else if (closed) {
+            runCatching { file.delete() }
         }
-        _state.value = State(liveEnabled = liveEnabled)
         if (ctx != null) runCatching { RecorderService.stop(ctx) }
+        thread = null
+        _state.value = State(liveEnabled = liveEnabled, status = if (closed) error else "Не удалось завершить WAV-файл.")
         if (result != null) _finished.tryEmit(result)
-        return result
     }
 
-    private fun cleanup() {
+    private fun closeLive(): String {
+        liveQueue?.close()
+        liveQueue = null
+        val text = runCatching { session?.finish() }.getOrNull() ?: _state.value.liveText
         runCatching { session?.close() }
         session = null
         runCatching { liveEngine?.close() }
         liveEngine = null
-        runCatching { writer?.close() }
-        writer = null
-        runCatching { audioRecord?.release() }
-        audioRecord = null
-        activeSession = false
-        currentFile = null
-        thread = null
+        return text
     }
 }
