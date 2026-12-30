@@ -19,7 +19,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.TextAutoSize
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -318,12 +317,9 @@ private fun AiActions(vm: AppViewModel, state: UiState) {
 @Composable
 private fun AiSettingsCard(vm: AppViewModel, state: UiState) {
     SectionCard {
-        Text(
-            "ИИ-саммари включается в разделе «Файлы → Формат вывода» рядом с таймкодами и субтитрами.",
-            color = Palette.muted, fontSize = 13.sp, lineHeight = 19.sp,
-        )
-        LinkButton("К формату") { vm.setTab(MainTab.FILES) }
-        Spacer(Modifier.height(6.dp))
+        SwitchRow(AppIcons.Sparkles, "ИИ-саммари", "Отправлять текст выбранному сервису", state.aiEnabled,
+            tint = Palette.yellow, onChange = vm::setAiEnabled)
+        Spacer(Modifier.height(10.dp))
         FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp), maxItemsInEachRow = if (narrowTextLayout()) 1 else 3) {
             listOf("go" to "OpenCode Go", "kimi" to "Kimi API", "server" to "Свой сервер").forEach { (v, label) ->
@@ -449,8 +445,6 @@ internal fun PromptTemplatePicker(
                     color = Palette.fg,
                     fontSize = 16.sp,
                     fontWeight = FontWeight.Medium,
-                    maxLines = 2,
-                    autoSize = TextAutoSize.StepBased(11.sp, 16.sp),
                 )
             }
             Icon(

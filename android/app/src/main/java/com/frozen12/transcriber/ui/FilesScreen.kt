@@ -90,10 +90,28 @@ fun FilesScreen(
                             add(if (state.structured) "TXT с таймкодами" else "TXT")
                             if (state.srt) add("SRT")
                             if (state.diarization) add("Участники")
-                            if (state.aiEnabled) add("ИИ-саммари")
                         }
                         OptionRow(AppIcons.Document, "Формат вывода", formats.joinToString(" · "), Palette.green) {
                             picker = Picker.FORMAT
+                        }
+                        HorizontalDivider(Modifier.padding(start = 52.dp), color = Palette.border)
+                        SwitchRow(AppIcons.Sparkles, "ИИ-саммари",
+                            if (state.aiEnabled) "${aiProviderLabel(state)} · ${aiModelLabel(state)}" else "Конспект по шаблону",
+                            state.aiEnabled, tint = Palette.yellow, onChange = vm::setAiEnabled)
+                        if (state.aiEnabled) {
+                            Row(Modifier.fillMaxWidth().padding(bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                PromptTemplatePicker(state.aiPromptTemplate, vm::selectAiPromptTemplate, Modifier.weight(1f))
+                                AppIconButton(AppIcons.Controls, "Настроить ИИ", onConfigure, tint = Palette.accent2)
+                            }
+                            val problem = aiNotConfiguredReason(state)
+                            if (problem != null) {
+                                ErrorNotice(problem, Modifier.padding(top = 8.dp))
+                                LinkButton("Настроить ИИ", onClick = onConfigure)
+                            } else {
+                                val destination = if (state.aiProvider == "server") "на ваш сервер" else "в ${aiProviderLabel(state)}"
+                                Text("Расшифровка отправится $destination.", Modifier.padding(bottom = 6.dp),
+                                    style = MaterialTheme.typography.bodySmall, color = Palette.muted)
+                            }
                         }
                     }
                 }
@@ -146,34 +164,7 @@ fun FilesScreen(
                 CheckRow("Разделить по участникам", state.diarization, vm::setDiarization,
                     supporting = if (state.diarizationReady) "Подписи «Участник 1», «Участник 2» в тексте и субтитрах"
                     else "При первом запуске загрузятся модели · 35 МБ")
-                CheckRow(
-                    label = "ИИ-саммари (конспект нейросетью)",
-                    checked = state.aiEnabled,
-                    onChange = vm::setAiEnabled,
-                    supporting = "Тема встречи добавится в имя файла; ответ сохранится в <имя>.ai.txt в «Загрузки/Transcriber»",
-                )
-                if (state.aiEnabled) {
-                    Spacer(Modifier.height(6.dp))
-                    if (narrowTextLayout()) {
-                        PromptTemplatePicker(state.aiPromptTemplate, vm::selectAiPromptTemplate)
-                        LinkButton("Настроить ИИ") { close(); onConfigure() }
-                    } else {
-                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                            PromptTemplatePicker(state.aiPromptTemplate, vm::selectAiPromptTemplate, Modifier.weight(1f))
-                            AppIconButton(AppIcons.Controls, "Настроить ИИ", { close(); onConfigure() }, tint = Palette.accent2)
-                        }
-                    }
-                    val problem = aiNotConfiguredReason(state)
-                    if (problem != null) {
-                        ErrorNotice(problem, Modifier.padding(top = 8.dp))
-                        LinkButton("Настроить ИИ") { close(); onConfigure() }
-                    } else {
-                        val destination = if (state.aiProvider == "server") "на ваш сервер" else "в ${aiProviderLabel(state)}"
-                        Text("${aiProviderLabel(state)} · ${aiModelLabel(state)}. Расшифровка отправится $destination.",
-                            Modifier.padding(top = 8.dp), style = MaterialTheme.typography.bodySmall, color = Palette.muted)
-                    }
-                }
-                Text("Папка результатов: Загрузки/Transcriber", Modifier.padding(vertical = 12.dp),
+                Text("Папка результатов: Загрузки/Transcriber", Modifier.padding(vertical = 16.dp),
                     color = Palette.muted, style = MaterialTheme.typography.bodySmall)
                 PrimaryButton("Готово", close, Modifier.fillMaxWidth())
             }
