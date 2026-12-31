@@ -87,6 +87,8 @@ object AiSummary {
     const val GO_API_URL = "$GO_BASE/openai/v1/chat/completions"
     const val GO_MODELS_URL = "$GO_BASE/v1/models"
     private const val GO_UA = "Transcriber-Android/1.0 (+https://github.com/Frozen-12/Transcriber)"
+    /** Reasoning-модели Go тратят часть лимита на reasoning_content; 8192 токенов не хватало. */
+    internal const val GO_MAX_TOKENS = 65_536
     val GO_MODELS_DEFAULT = listOf(
         "qwen3.8-flash", "deepseek-v4.1-flash", "glm-5.3-flash", "kimi-k3", "kimi-k2.7-code",
         "minimax-m3.1-flash", "hy3",
@@ -523,7 +525,7 @@ object AiSummary {
             .put("model", mid)
             .put("messages", JSONArray().put(JSONObject().put("role", "user").put("content", body)))
             .put("stream", false)
-            .put("max_tokens", 8192)
+            .put("max_tokens", GO_MAX_TOKENS)
         if (effort.isNotEmpty()) payload.put("reasoning_effort", effort)
         val headers = mapOf(
             "Authorization" to "Bearer $key",
@@ -534,7 +536,16 @@ object AiSummary {
         if (code !in 200..299) throw goHttpError(code, text)
         val reply = parseObject(text) ?: throw RuntimeException("неожиданный ответ OpenCode Go")
         val out = extractContent(reply)
-        if (out.isEmpty()) throw RuntimeException("пустой ответ модели OpenCode Go")
+        if (out.isEmpty()) {
+            val choice = reply.optJSONArray("choices")?.optJSONObject(0)
+            val finish = choice?.optString("finish_reason", "").orEmpty()
+            val reasoningLen = choice?.optJSONObject("message")?.optString("reasoning_content", "")?.length ?: 0
+            val details = listOfNotNull(
+                finish.takeIf { it.isNotEmpty() }?.let { "finish_reason=$it" },
+                reasoningLen.takeIf { it > 0 }?.let { "reasoning=$it символов" },
+            ).joinToString(", ")
+            throw RuntimeException("пустой ответ модели OpenCode Go" + if (details.isEmpty()) "" else " ($details)")
+        }
         return out
     }
 

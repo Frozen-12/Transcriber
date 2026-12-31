@@ -258,6 +258,8 @@ class FeaturesJvmTest {
             assertTrue(goTest.message, goTest.message.contains("OpenCode Go") && goTest.message.contains("qwen3.8-flash"))
             val goReq = JSONObject(bodies["go_chat"]!!)
             assertEquals("qwen3.8-flash", goReq.getString("model"))
+            assertEquals(AiSummary.GO_MAX_TOKENS, goReq.getInt("max_tokens"))
+            assertTrue(AiSummary.GO_MAX_TOKENS >= 32_768)
             assertEquals(AiSummary.TEST_PROMPT, goReq.getJSONArray("messages").getJSONObject(0).getString("content"))
             assertTrue(!headersSeen["go_session"].isNullOrEmpty())
 
