@@ -153,8 +153,30 @@ object AiSummary {
     ): AiSummaryResult {
         val base = cfg.prompt.trim().ifEmpty { DEFAULT_AI_PROMPT }
         val prompt = "$base\n\n$TOPIC_INSTRUCTION"
-        val out = chat(cfg, prompt, transcript, timeoutMs, ep, signal)
+        val out = try {
+            chat(cfg, prompt, transcript, timeoutMs, ep, signal)
+        } catch (e: RuntimeException) {
+            // Пустой content при запросе с инструкцией о теме: пробуем обычный промпт один раз.
+            if (e.message?.contains("пустой ответ", ignoreCase = true) == true) {
+                chat(cfg, base, transcript, timeoutMs, ep, signal)
+            } else {
+                throw e
+            }
+        }
         val (topic, body) = splitTopic(out)
+        // Некоторые модели возвращают только строку «Тема: …» или склеивают её с конспектом.
+        // Если текста конспекта нет, просим саммари ещё раз без инструкции о теме.
+        if (body.isBlank() || (topic.isNotBlank() && body.trim() == topic.trim())) {
+            val fallback = chat(cfg, base, transcript, timeoutMs, ep, signal).trim()
+            if (fallback.isNotEmpty()) {
+                val (fallbackTopic, fallbackBody) = splitTopic(fallback)
+                val chosenTopic = topic.ifBlank { fallbackTopic }
+                val chosenBody = fallbackBody.trim().ifEmpty { fallback }
+                if (chosenBody != chosenTopic.trim() || body.isBlank()) {
+                    return AiSummaryResult(chosenTopic.ifEmpty { null }, chosenBody)
+                }
+            }
+        }
         return AiSummaryResult(topic.ifEmpty { null }, body)
     }
 
@@ -202,9 +224,30 @@ object AiSummary {
         return ""
     }
 
+    private val inlineHeadingRe = Regex(
+        "\\s+(?=(?:итог(?:\\s+встречи)?|основные\\s+тезисы|ключевые\\s+(?:тезисы|договор[её]нности)|" +
+            "договор[её]нности|участники|решения|задачи|открытые\\s+вопросы|следующие\\s+шаги|конспект)\\b)",
+        RegexOption.IGNORE_CASE,
+    )
+    private val inlineSentenceRe = Regex("(?<=[.!?])\\s+(?=\\S)")
+
+    /** «Тема: X. Итог: …» → тема X и остаток конспекта после разделителя. */
+    private fun splitInlineTopic(content: String): Pair<String, String?> {
+        val trimmed = content.trim()
+        val cut = listOfNotNull(inlineSentenceRe.find(trimmed), inlineHeadingRe.find(trimmed))
+            .minByOrNull { it.range.first }
+        if (cut != null && cut.range.first > 0) {
+            val left = trimmed.substring(0, cut.range.first).trim().trimEnd('.', '!', '?', ':', ';', ',')
+            val right = trimmed.substring(cut.range.last + 1).trim()
+            if (left.isNotEmpty() && right.isNotEmpty()) return left to right
+        }
+        return trimmed to null
+    }
+
     /**
      * Ответ ИИ → (тема, текст конспекта без строки «Тема: …»). Если модель не вывела тему,
-     * берётся первая фраза конспекта (не длиннее 10 слов).
+     * берётся первая фраза конспекта (не длиннее 10 слов). Текст после темы в той же строке
+     * не теряется.
      */
     fun splitTopic(text: String): Pair<String, String> {
         val raw = text.replace("\r\n", "\n").replace('\r', '\n')
@@ -212,12 +255,18 @@ object AiSummary {
         var topic = ""
         var removed = false
         var nonEmptySeen = 0
+        var inlineFallback: String? = null
+        var inlineRemainder: String? = null
         val out = ArrayList<String>()
         for (line in lines) {
             if (!removed && nonEmptySeen < 6) {
                 val m = TOPIC_RE.matchEntire(line)
                 if (m != null) {
-                    topic = sanitizeTopic(m.groupValues[1])
+                    val inline = m.groupValues[1].trim()
+                    val (topicPart, rest) = splitInlineTopic(inline)
+                    topic = sanitizeTopic(topicPart)
+                    inlineFallback = inline.ifEmpty { null }
+                    inlineRemainder = rest
                     removed = true
                     continue
                 }
@@ -226,13 +275,23 @@ object AiSummary {
             out.add(line)
         }
         var body = out.joinToString("\n").trim()
+        if (!inlineRemainder.isNullOrBlank()) {
+            body = listOf(inlineRemainder.trim(), body).filter { it.isNotEmpty() }.joinToString("\n")
+        }
+        if (body.isEmpty() && !inlineFallback.isNullOrBlank()) body = inlineFallback
         if (topic.isEmpty() && body.isNotEmpty()) {
             val stripped = TOPIC_PREFIX_RE.replaceFirst(body, "")
             if (stripped != body) {
                 val nl = stripped.indexOf('\n')
-                val first = if (nl >= 0) stripped.substring(0, nl) else stripped
-                topic = sanitizeTopic(first)
-                body = if (nl >= 0) stripped.substring(nl + 1).trim() else ""
+                if (nl >= 0) {
+                    topic = sanitizeTopic(stripped.substring(0, nl))
+                    body = stripped.substring(nl + 1).trim()
+                } else {
+                    val inline = stripped.trim()
+                    val (topicPart, rest) = splitInlineTopic(inline)
+                    topic = sanitizeTopic(topicPart)
+                    body = rest ?: inline
+                }
             }
         }
         if (topic.isEmpty()) topic = fallbackTopic(body)
